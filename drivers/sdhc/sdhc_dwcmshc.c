@@ -191,6 +191,7 @@ int sdhc_dwcmshc_init(const struct device *dev)
 {
 	const struct sdhc_dwcmshc_host_config *config = sdhc_dwcmshc_get_config(dev);
 	struct sdhc_dwcmshc_host *data = sdhc_dwcmshc_get_host(dev);
+	struct sdhc_host_props *props = &data->standard.props;
 	int ret;
 
 #ifdef CONFIG_SDHC_DWCMSHC_ADMA2
@@ -213,5 +214,21 @@ int sdhc_dwcmshc_init(const struct device *dev)
 		data->standard.reset = config->ops->reset;
 	}
 
-	return sdhc_standard_init(dev);
+	ret = sdhc_standard_init(dev);
+	if (ret != 0) {
+		return ret;
+	}
+
+	/* Restrict hardware capabilities to the board wiring. */
+	if (config->standard.common.bus_width < 8U) {
+		props->host_caps.bus_8_bit_support = 0U;
+	}
+	if (!props->host_caps.bus_8_bit_support) {
+		props->hs400_support = false;
+	}
+	if (!props->hs400_support) {
+		props->hs400_enhanced_strobe_support = false;
+	}
+
+	return 0;
 }
