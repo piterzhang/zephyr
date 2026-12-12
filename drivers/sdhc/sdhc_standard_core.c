@@ -428,6 +428,17 @@ int sdhc_standard_sw_reset(const struct device *dev, uint8_t mask)
 	return 0;
 }
 
+static int sdhc_standard_reset_mask(const struct device *dev, uint8_t mask)
+{
+	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
+
+	if (data->reset != NULL) {
+		return data->reset(dev, mask);
+	}
+
+	return sdhc_standard_sw_reset(dev, mask);
+}
+
 int sdhc_standard_wait_inhibit(const struct device *dev, uint32_t mask, int timeout_ms)
 {
 	k_timepoint_t end = sys_timepoint_calc(sdhc_standard_timeout(timeout_ms));
@@ -1256,7 +1267,7 @@ int sdhc_standard_error_recovery(const struct device *dev, const struct sdhc_com
 
 	/* (2)-(4) Reset the CMD line; Auto CMD12 Error Recovery starts with it as well */
 	if ((error & (SDHC_ERROR_INT_STAT_CMD_LINE_MASK | SDHC_ERROR_INT_STAT_AUTO_CMD)) != 0U) {
-		ret = sdhc_standard_sw_reset(dev, SDHC_SW_RESET_CMD);
+		ret = sdhc_standard_reset_mask(dev, SDHC_SW_RESET_CMD);
 		if (ret != 0) {
 			return ret;
 		}
@@ -1264,7 +1275,7 @@ int sdhc_standard_error_recovery(const struct device *dev, const struct sdhc_com
 
 	/* (5)-(7) Reset the DAT line */
 	if ((error & (SDHC_ERROR_INT_STAT_DAT_LINE_MASK | SDHC_ERROR_INT_STAT_ADMA)) != 0U) {
-		ret = sdhc_standard_sw_reset(dev, SDHC_SW_RESET_DATA);
+		ret = sdhc_standard_reset_mask(dev, SDHC_SW_RESET_DATA);
 		if (ret != 0) {
 			return ret;
 		}
@@ -1293,7 +1304,7 @@ int sdhc_standard_error_recovery(const struct device *dev, const struct sdhc_com
 		(void)sdhc_standard_transfer(dev, &stop_cmd, NULL, &abort_error);
 
 		/* Asynchronous Abort: discard the data in the controller buffer */
-		ret = sdhc_standard_sw_reset(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
+		ret = sdhc_standard_reset_mask(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
 		if (ret != 0) {
 			return ret;
 		}
@@ -1371,7 +1382,7 @@ int sdhc_standard_reset(const struct device *dev)
 	(void)k_mutex_lock(&data->lock, K_FOREVER);
 
 	/* Reset the command and data circuits: Software Reset For All drops the I/O settings */
-	ret = sdhc_standard_sw_reset(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
+	ret = sdhc_standard_reset_mask(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
 	sdhc_standard_irq_status_clear(dev);
 
 	k_mutex_unlock(&data->lock);
@@ -1558,7 +1569,7 @@ int sdhc_standard_execute_tuning(const struct device *dev)
 		control = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
 		control &= ~(SDHC_HOST_CTRL2_EXEC_TUNING | SDHC_HOST_CTRL2_TUNED);
 		sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, control);
-		(void)sdhc_standard_sw_reset(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
+		(void)sdhc_standard_reset_mask(dev, SDHC_SW_RESET_CMD | SDHC_SW_RESET_DATA);
 		sdhc_standard_irq_status_clear(dev);
 		LOG_ERR("Tuning did not complete: %d", ret);
 	} else if ((control & SDHC_HOST_CTRL2_TUNED) == 0U) {
@@ -1668,7 +1679,7 @@ int sdhc_standard_init(const struct device *dev)
 	k_sem_init(&data->irq_sem, 0, 1);
 
 	/* The Capabilities register is valid once Software Reset For All completes */
-	ret = sdhc_standard_sw_reset(dev, SDHC_SW_RESET_ALL);
+	ret = sdhc_standard_reset_mask(dev, SDHC_SW_RESET_ALL);
 	if (ret != 0) {
 		return ret;
 	}

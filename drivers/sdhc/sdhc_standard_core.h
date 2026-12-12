@@ -621,6 +621,13 @@ struct sdhc_standard_host_common_data {
 	/** @brief Size of @ref adma2_table in bytes. */
 	size_t adma2_table_size;
 	/**
+	 * @brief Optional platform reset sequence, including the requested software reset.
+	 *
+	 * Set before @ref sdhc_standard_init. Use @ref sdhc_standard_sw_reset
+	 * inside the callback to issue the standard part of the reset.
+	 */
+	int (*reset)(const struct device *dev, uint8_t mask);
+	/**
 	 * @brief Poll the interrupt status instead of using the interrupt line.
 	 *
 	 * Set by the host driver before @ref sdhc_standard_init when

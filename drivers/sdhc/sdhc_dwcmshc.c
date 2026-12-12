@@ -193,11 +193,10 @@ int sdhc_dwcmshc_get_host_props(const struct device *dev, struct sdhc_host_props
 int sdhc_dwcmshc_init(const struct device *dev)
 {
 	const struct sdhc_dwcmshc_host_config *config = sdhc_dwcmshc_get_config(dev);
+	struct sdhc_dwcmshc_host *data = sdhc_dwcmshc_get_host(dev);
 	int ret;
 
 #ifdef CONFIG_SDHC_DWCMSHC_ADMA2
-	struct sdhc_dwcmshc_host *data = sdhc_dwcmshc_get_host(dev);
-
 	data->standard.adma2_table = (char *)data->adma_desc;
 	data->standard.adma2_table_size = sizeof(data->adma_desc);
 #endif
@@ -212,6 +211,10 @@ int sdhc_dwcmshc_init(const struct device *dev)
 	sdhc_standard_host_init(dev);
 
 	config->irq_config_func(dev);
+
+	if (config->ops != NULL) {
+		data->standard.reset = config->ops->reset;
+	}
 
 	return sdhc_standard_init(dev);
 }
