@@ -149,9 +149,6 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 	/* Apply SoC-specific settings after the common host controls are programmed. */
 	if ((config->ops != NULL) && (config->ops->set_ios_post != NULL)) {
 		ret = config->ops->set_ios_post(dev, ios);
-		if (ret != 0) {
-			return ret;
-		}
 	}
 
 out:
