@@ -987,6 +987,8 @@ static int sdhc_standard_adma2_setup(const struct device *dev, const struct sdhc
 					  : sizeof(struct sdhc_adma2_desc);
 	size_t remaining = (size_t)xfer->block_size * xfer->blocks;
 	size_t cache_line = sys_cache_data_line_size_get();
+	size_t boundary = data->adma2_boundary;
+	size_t slots = data->adma2_table_size / line_size;
 	uint8_t *line = data->adma2_table;
 	uintptr_t table;
 	uintptr_t addr;
@@ -1000,8 +1002,7 @@ static int sdhc_standard_adma2_setup(const struct device *dev, const struct sdhc
 
 	/* The minimum unit of a descriptor address is 4 bytes */
 	if (!IS_ALIGNED(addr, sizeof(uint32_t)) ||
-	    (DIV_ROUND_UP(remaining, SDHC_ADMA2_MAX_LENGTH_16BIT) * line_size >
-	     data->adma2_table_size)) {
+	    (DIV_ROUND_UP(remaining, SDHC_ADMA2_MAX_LENGTH_16BIT) > slots)) {
 		return -ENOTSUP;
 	}
 
@@ -1026,6 +1027,15 @@ static int sdhc_standard_adma2_setup(const struct device *dev, const struct sdhc
 	while (remaining > 0U) {
 		size_t len = MIN(remaining, SDHC_ADMA2_MAX_LENGTH_16BIT);
 		uint16_t attr = SDHC_ADMA2_ATTR_VALID | SDHC_ADMA2_ATTR_TRAN;
+
+		/* A boundary split can require another descriptor even below 64 KiB. */
+		if (slots == 0U) {
+			return -ENOTSUP;
+		}
+		slots--;
+		if (boundary != 0U) {
+			len = MIN(len, boundary - (addr & (boundary - 1U)));
+		}
 
 		remaining -= len;
 		if (remaining == 0U) {

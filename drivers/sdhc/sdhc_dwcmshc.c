@@ -223,7 +223,8 @@ int sdhc_dwcmshc_init(const struct device *dev)
 	int ret;
 
 #ifdef CONFIG_SDHC_DWCMSHC_ADMA2
-	data->standard.adma2_table = (char *)data->adma_desc;
+	data->standard.adma2_boundary = DWCMSHC_ADMA2_BOUNDARY;
+	data->standard.adma2_table = (uint8_t *)data->adma_desc;
 	data->standard.adma2_table_size = sizeof(data->adma_desc);
 #endif
 

@@ -620,6 +620,8 @@ struct sdhc_standard_host_common_data {
 	uint8_t *adma2_table;
 	/** @brief Size of @ref adma2_table in bytes. */
 	size_t adma2_table_size;
+	/** @brief Power-of-two boundary in bytes a descriptor must not cross, or zero. */
+	size_t adma2_boundary;
 	/**
 	 * @brief Optional platform reset sequence, including the requested software reset.
 	 *
