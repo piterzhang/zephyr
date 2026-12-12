@@ -77,8 +77,10 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		sdhc_timing_mode_str(ios->timing), ios->driver_type,
 		sd_voltage_str(ios->signal_voltage));
 
-	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) || ios->enhanced_strobe ||
-	    ((ios->timing == SDHC_TIMING_HS400) && !data->props.hs400_support)) {
+	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) ||
+	    ((ios->timing == SDHC_TIMING_HS400) && !data->props.hs400_support) ||
+	    (ios->enhanced_strobe &&
+	     ((ios->timing != SDHC_TIMING_HS400) || !data->props.hs400_enhanced_strobe_support))) {
 		return -ENOTSUP;
 	}
 
@@ -165,6 +167,9 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 	/* Apply SoC-specific settings after the common host controls are programmed. */
 	if ((config->ops != NULL) && (config->ops->set_ios_post != NULL)) {
 		ret = config->ops->set_ios_post(dev, ios);
+		if (ret == 0) {
+			io->enhanced_strobe = ios->enhanced_strobe;
+		}
 	}
 
 out:
@@ -235,14 +240,14 @@ int sdhc_dwcmshc_init(const struct device *dev)
 		return ret;
 	}
 
-	/* Restrict hardware capabilities to the board wiring. */
+	/* Restrict hardware capabilities to the wiring and platform hooks available. */
 	if (config->standard.common.bus_width < 8U) {
 		props->host_caps.bus_8_bit_support = 0U;
 	}
 	if (!props->host_caps.bus_8_bit_support) {
 		props->hs400_support = false;
 	}
-	if (!props->hs400_support) {
+	if (!props->hs400_support || (config->ops == NULL) || (config->ops->set_ios_post == NULL)) {
 		props->hs400_enhanced_strobe_support = false;
 	}
 
