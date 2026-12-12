@@ -60,6 +60,7 @@ LOG_MODULE_REGISTER(sdhc_dwcmshc_rockchip, CONFIG_SDHC_LOG_LEVEL);
 #define DLL_TXCLK_NO_INVERTER       BIT(29)
 #define DLL_TAP_VALUE_SEL           BIT(25)
 #define DLL_TAP_VALUE_OFFSET        8U
+#define DLL_RXCLK_NO_INVERTER       BIT(29)
 #define DLL_RXCLK_ORI_GATE          BIT(31)
 #define DLL_CMDOUT_TAPNUM_FROM_SW   BIT(24)
 #define DLL_CMDOUT_SRC_CLK_NEG      BIT(28)
@@ -351,7 +352,12 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		/* Reset the clock phase when the frequency is lower than 100 MHz. */
 		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL,
 				      DWCMSHC_EMMC_DLL_BYPASS | DWCMSHC_EMMC_DLL_START);
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_RXCLK, DLL_RXCLK_ORI_GATE);
+		/* Use the non-inverted RX clock for HS52 in DLL bypass mode. */
+		extra = DLL_RXCLK_ORI_GATE;
+		if (host->standard.io.timing == SDHC_TIMING_HS) {
+			extra |= DLL_RXCLK_NO_INVERTER;
+		}
+		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_RXCLK, extra);
 		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_TXCLK, 0U);
 		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CMDOUT, 0U);
 		/*
