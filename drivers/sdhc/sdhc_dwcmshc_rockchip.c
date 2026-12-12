@@ -190,9 +190,9 @@ static int rockchip_dwcmshc_set_sdhci_clock(const struct device *dev, uint32_t c
 		return -EBUSY;
 	}
 
-	sdhc_standard_sd_clock_stop(dev);
-	if (clock_hz == 0U) {
-		return 0;
+	ret = sdhc_standard_sd_clock_stop(dev);
+	if ((ret != 0) || (clock_hz == 0U)) {
+		return ret;
 	}
 
 	ret = clock_control_set_rate(cfg->clocks[ROCKCHIP_DWCMSHC_CLK_CORE].dev,
@@ -241,7 +241,6 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 	const struct rockchip_dwcmshc_taps *taps = &cfg->variant->taps;
 	uint32_t actual_clk = clock_hz;
 	uint32_t extra;
-	int enable_ret;
 	int ret;
 
 	ret = rockchip_dwcmshc_set_sdhci_clock(dev, clock_hz, &actual_clk);
@@ -281,8 +280,7 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		if (!WAIT_FOR(rockchip_dwcmshc_dll_locked(dev, &dll_status),
 			      ROCKCHIP_DLL_LOCK_TIMEOUT_US, k_busy_wait(1U))) {
 			LOG_ERR("eMMC DLL lock timeout");
-			ret = -ETIMEDOUT;
-			goto exit;
+			return -ETIMEDOUT;
 		}
 
 		dll_lock_value = ((dll_status & 0xffU) * 2U) & 0xffU;
@@ -367,16 +365,9 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 			taps->ddr50_strbin_delay_num);
 	}
 
-exit:
-	/* Re-enable the card output clock directly from the CRU rate (divider 0). */
-	enable_ret = sdhc_standard_internal_clock_setup(dev, 0U);
-	if (enable_ret != 0) {
-		LOG_ERR("final divider-zero clock failed to stabilize: %d", enable_ret);
-		if (ret == 0) {
-			ret = enable_ret;
-		}
-	}
-	LOG_DBG("final clock: request=%u input=%u div=0 ctrl=0x%04x ret=%d", clock_hz, actual_clk,
+	/* Restore the divider and supply the card clock only after the DLL is ready. */
+	ret = sdhc_standard_clock_set(dev, clock_hz);
+	LOG_DBG("final clock: request=%u input=%u ctrl=0x%04x ret=%d", clock_hz, actual_clk,
 		sdhc_standard_read16(dev, SDHC_REG_CLOCK_CTRL), ret);
 
 	return ret;

@@ -122,6 +122,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 	if (ios->clock != io->clock) {
 		ret = sdhc_dwcmshc_set_clock(dev, ios->clock);
 		if (ret != 0) {
+			io->clock = 0;
 			goto out;
 		}
 		io->clock = ios->clock;
