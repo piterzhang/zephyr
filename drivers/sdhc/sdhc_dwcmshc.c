@@ -49,6 +49,22 @@ static int sdhc_dwcmshc_set_clock(const struct device *dev, uint32_t clock_hz)
 	return ret;
 }
 
+static int sdhc_dwcmshc_set_timing(const struct device *dev, enum sdhc_timing_mode timing)
+{
+	uint16_t ctrl;
+
+	if (timing != SDHC_TIMING_HS400) {
+		return sdhc_standard_timing_set(dev, timing);
+	}
+
+	/* HS400 uses a DWC MSHC-specific UHS Mode Select encoding. */
+	ctrl = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
+	ctrl = (ctrl & ~SDHC_HOST_CTRL2_UHS_MASK) | DWCMSHC_CTRL_UHS_HS400;
+	sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, ctrl);
+
+	return 0;
+}
+
 int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 {
 	const struct sdhc_dwcmshc_host_config *config = sdhc_dwcmshc_get_config(dev);
@@ -61,8 +77,8 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		sdhc_timing_mode_str(ios->timing), ios->driver_type,
 		sd_voltage_str(ios->signal_voltage));
 
-	/* The standard controller drives CMD in push-pull mode only, and has no enhanced strobe */
-	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) || ios->enhanced_strobe) {
+	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) || ios->enhanced_strobe ||
+	    ((ios->timing == SDHC_TIMING_HS400) && !data->props.hs400_support)) {
 		return -ENOTSUP;
 	}
 
@@ -112,7 +128,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		}
 		io->clock = 0;
 
-		ret = sdhc_standard_timing_set(dev, ios->timing);
+		ret = sdhc_dwcmshc_set_timing(dev, ios->timing);
 		if (ret != 0) {
 			goto out;
 		}
