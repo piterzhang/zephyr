@@ -205,7 +205,14 @@ int sdhc_dwcmshc_card_busy(const struct device *dev)
 
 int sdhc_dwcmshc_get_host_props(const struct device *dev, struct sdhc_host_props *props)
 {
-	return sdhc_standard_get_host_props(dev, props);
+	int ret = sdhc_standard_get_host_props(dev, props);
+
+	/* VDD1 capabilities alone do not describe the board's eMMC signaling voltage. */
+	if ((ret == 0) && (props->hs200_support || props->hs400_support)) {
+		props->host_caps.vol_180_support = 1U;
+	}
+
+	return ret;
 }
 
 int sdhc_dwcmshc_init(const struct device *dev)
