@@ -13,6 +13,7 @@
 
 int sdio_card_init(struct sd_card *card);
 
+int sdmmc_card_probe(struct sd_card *card);
 int sdmmc_card_init(struct sd_card *card);
 
 int mmc_card_init(struct sd_card *card);
