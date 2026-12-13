@@ -6,6 +6,8 @@
 #include <zephyr/drivers/mfd/rk806.h>
 #include <zephyr/drivers/regulator.h>
 #include <zephyr/drivers/spi.h>
+#include <zephyr/drivers/gpio/gpio_emul.h>
+#include <zephyr/input/input.h>
 #include <zephyr/ztest.h>
 
 static const struct device *const pmic = DEVICE_DT_GET(DT_NODELABEL(pmic));
@@ -14,7 +16,7 @@ static const struct device *const sd_io = DEVICE_DT_GET(DT_NODELABEL(sd_io));
 
 /* A test controller lets us inject errors in spi_release() as well as transfers. */
 static const struct spi_config *owner;
-static uint8_t regs[256] = {[0x5a] = 0x80, [0x5b] = 0x62, [0x52] = 0xe0};
+static uint8_t regs[256] = {[0x5a] = 0x80, [0x5b] = 0x62, [0x52] = 0xe0, [0x78] = 0xff};
 static uint8_t aux_regs[256] = {[0x5a] = 0x80, [0x5b] = 0x62};
 static uint8_t addr;
 static unsigned int releases;
@@ -55,7 +57,11 @@ static int transfer(const struct device *dev, const struct spi_config *config,
 	}
 	if (config->peripheral < 2 && cmd[0] == 0x80 && tx->buffers->len == 4 &&
 	    (config->operation & (SPI_LOCK_ON | SPI_HOLD_ON_CS)) == 0) {
-		bank[cmd[1]] = cmd[3];
+		if (cmd[1] == 0x77) {
+			bank[cmd[1]] &= ~cmd[3];
+		} else {
+			bank[cmd[1]] = cmd[3];
+		}
 		writes++;
 		return 0;
 	}
@@ -88,8 +94,41 @@ static void *setup(void)
 	zassert_false(device_is_ready(DEVICE_DT_GET(DT_NODELABEL(bad_id))));
 	zassert_true(device_is_ready(buck));
 	zassert_true(device_is_ready(sd_io));
-	zassert_equal(writes, 0);
+	zassert_equal(writes, 1);
+	zassert_equal(regs[0x78], 0xfc);
 	return NULL;
+}
+
+K_MSGQ_DEFINE(events, sizeof(int32_t), 4, 4);
+
+static void key_event(struct input_event *evt, void *user_data)
+{
+	if (evt->type == INPUT_EV_KEY && evt->code == INPUT_KEY_POWER && evt->sync) {
+		k_msgq_put(&events, &evt->value, K_NO_WAIT);
+	}
+}
+
+INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(DT_NODELABEL(power_key)), key_event, NULL);
+
+ZTEST(rk806, test_key_edges)
+{
+	const struct device *gpio = DEVICE_DT_GET(DT_NODELABEL(gpio0));
+	int32_t value;
+
+	zassert_true(device_is_ready(DEVICE_DT_GET(DT_NODELABEL(power_key))));
+	zassert_ok(gpio_emul_input_set(gpio, 7, 1));
+	regs[0x77] = 0x83;
+	rx_error = -EIO;
+	zassert_ok(gpio_emul_input_set(gpio, 7, 0));
+	k_msleep(2);
+	zassert_equal(regs[0x77], 0x83);
+	rx_error = 0;
+	zassert_ok(k_msgq_get(&events, &value, K_MSEC(100)));
+	zassert_equal(value, 1);
+	zassert_ok(k_msgq_get(&events, &value, K_MSEC(100)));
+	zassert_equal(value, 0);
+	zassert_equal(regs[0x77], 0x80);
+	zassert_ok(gpio_emul_input_set(gpio, 7, 1));
 }
 
 ZTEST(rk806, test_failed_read)

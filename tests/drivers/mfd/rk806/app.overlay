@@ -19,6 +19,11 @@
 				regulator-max-microvolt = <3300000>;
 			};
 		};
+
+		power_key: power-key {
+			compatible = "rockchip,rk806-pwrkey";
+			int-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
+		};
 	};
 
 	pmic_b: pmic@1 {
