@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - disk
+    - sdhc
+  platform_allow:
+    - rock_5b/rk3588
+    - rock_5b/rk3588/smp
+  harness: ztest
+  harness_config:
+    fixture: fixture_sdhc_readonly
+
+tests:
+  boards.rock_5b.sdmmc.read: {}
+  boards.rock_5b.sdmmc.read.pio:
+    extra_configs:
+      - CONFIG_SDHC_DW_MMC_IDMAC=n
