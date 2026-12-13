@@ -349,7 +349,7 @@ int sdmmc_switch_voltage(struct sd_card *card)
 		return ret;
 	}
 	/* Check R1 response for error */
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		LOG_DBG("SD response to CMD11 indicates error");
 		return ret;
@@ -455,7 +455,7 @@ int sdmmc_select_card(struct sd_card *card)
 		LOG_DBG("CMD7 failed");
 		return ret;
 	}
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		LOG_DBG("CMD7 reports error");
 		return ret;
@@ -479,7 +479,7 @@ int card_app_command(struct sd_card *card, int relative_card_address)
 		/* We want to retry transmission */
 		return SD_RETRY;
 	}
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		LOG_WRN("SD app command failed with R1 response of 0x%X", cmd.response[0]);
 		return -EIO;
@@ -655,7 +655,7 @@ static int card_query_written(struct sd_card *card, uint32_t *num_written)
 		LOG_DBG("ACMD22 failed: %d", ret);
 		return ret;
 	}
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		LOG_DBG("ACMD22 reports error");
 		return ret;
