@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+config SDHC_DW_MMC_ROCKCHIP
+	bool "Rockchip DesignWare mobile storage host controller"
+	default y
+	depends on DT_HAS_ROCKCHIP_RK3588_DW_MSHC_ENABLED
+	depends on CLOCK_CONTROL_ARM_SCMI && CLOCK_CONTROL_ROCKCHIP_RK3588
+	select PINCTRL
+	select SDHC_COMMON
+	select SDHC_SUPPORTS_NATIVE_MODE
+	select SDHC_SUPPORTS_UHS
+	help
+	  Support native SD memory cards on the RK3588 SDMMC controller
+	  using interrupt-driven PIO. Slots with a switchable VQMMC supply
+	  can also use SDR50 and SDR104. The SDHCI-compatible eMMC controller
+	  is handled by SDHC_DWCMSHC_ROCKCHIP.
+
+config SDHC_DW_MMC_IDMAC
+	bool "Use internal DMA for SD memory transfers"
+	depends on SDHC_DW_MMC_ROCKCHIP && MMU && !DEMAND_PAGING
+	depends on DCACHE
+	select CACHE_MANAGEMENT
+	help
+	  Use the 32-bit internal DMA engine for aligned SD block transfers.
+	  Data is transferred directly to or from the caller's buffer.
+	  Transfers that cannot be mapped use the interrupt-driven FIFO.
