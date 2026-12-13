@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: Rockchip RK3588 DesignWare mobile storage host controller for SD memory cards
+
+compatible: "rockchip,rk3588-dw-mshc"
+
+include:
+  - name: sdhc.yaml
+    property-blocklist: [bus-width]
+  - pinctrl-device.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+    description: SCMI bus and card clocks, and CRU drive and sample phase clocks.
+
+  clock-names:
+    required: true
+    description: Must include "biu", "ciu", "ciu-drive" and "ciu-sample".
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  bus-width:
+    type: int
+    description: Number of SD data lines wired to the slot.
+    enum: [1, 4]
+
+  vqmmc-supply:
+    type: phandle
+    description: |
+      Regulator supplying the SD signaling pins. Omit only for a slot
+      with fixed 3.3 V signaling.
