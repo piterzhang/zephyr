@@ -598,6 +598,31 @@ static int sdmmc_init_hs(struct sd_card *card)
 	return 0;
 }
 
+/* Only a failed probe should allow fallback to the MMC protocol. */
+int sdmmc_card_probe(struct sd_card *card)
+{
+	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_SPI_MODE) && card->host_props.is_spi) {
+		return sdmmc_spi_send_ocr(card, 0U);
+	}
+	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
+		return sdmmc_send_ocr(card, 0U);
+	}
+	return -ENOTSUP;
+}
+
+/*
+ * CMD0 does not restore 3.3 V on a card that retained power. Such a card
+ * may clear S18A but still expose UHS-only functions in CMD6 group 1.
+ * Bits 0 and 1 alone are ambiguous with default and high speed at 3.3 V.
+ */
+static bool sdmmc_retained_1v8(const struct sd_card *card)
+{
+	const uint8_t modes = UHS_SDR50_BUS_SPEED | UHS_SDR104_BUS_SPEED | UHS_DDR50_BUS_SPEED;
+
+	return (card->flags & SD_1800MV_FLAG) == 0U && card->sd_version >= SD_SPEC_VER3_0 &&
+	       (card->flags & SD_4BITS_WIDTH) != 0U && (card->switch_caps.bus_speed & modes) != 0U;
+}
+
 /*
  * Initializes SDMMC card. Note that the common SD function has already
  * sent CMD0 and CMD8 to the card at function entry.
@@ -607,29 +632,22 @@ int sdmmc_card_init(struct sd_card *card)
 	int ret;
 	uint32_t ocr_arg = 0U;
 	uint32_t cid[4] = {0};
+	bool request_1v8 = IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) &&
+			   IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) &&
+			   !card->host_props.is_spi && card->host_props.bus_4_bit_support &&
+			   sdmmc_host_uhs(&card->host_props) && (card->flags & SD_SDHC_FLAG) != 0U;
 
-	/* First send a probing OCR */
-	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_SPI_MODE) && card->host_props.is_spi) {
-		/* Probe SPI card with CMD58*/
-		ret = sdmmc_spi_send_ocr(card, ocr_arg);
-	} else if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
-		/* Probe Native card with ACMD41 */
-		ret = sdmmc_send_ocr(card, ocr_arg);
-	} else {
-		return -ENOTSUP;
-	}
-	if (ret) {
-		return ret;
-	}
-	/* Card responded to ACMD41, type is SDMMC */
+	/* A new card may not implement SWITCH_FUNC. */
+	card->switch_caps = (struct sd_switch_caps){0};
+	card->sd_version = 0;
+	card->card_speed = SD_TIMING_DEFAULT;
+
+	/* The native ACMD41 or SPI CMD58 probe succeeded. */
 	card->type = CARD_SDMMC;
 
 	if (card->flags & SD_SDHC_FLAG) {
-		if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
-			/* High capacity card. See if host supports 1.8V */
-			if (card->host_props.host_caps.vol_180_support) {
-				ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
-			}
+		if (request_1v8) {
+			ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
 		}
 		/* Set host high capacity support flag */
 		ocr_arg |= SD_OCR_HOST_CAP_FLAG;
@@ -663,7 +681,7 @@ int sdmmc_card_init(struct sd_card *card)
 	if (card->ocr & SD_OCR_CARD_CAP_FLAG) {
 		card->flags |= SD_HIGH_CAPACITY_FLAG;
 	}
-	if (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) {
+	if (request_1v8 && (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) != 0U) {
 		LOG_DBG("Card supports 1.8V signaling");
 		card->flags |= SD_1800MV_FLAG;
 	}
@@ -676,8 +694,8 @@ int sdmmc_card_init(struct sd_card *card)
 	 * switch to new signal voltage using "signal voltage switch procedure"
 	 * described in SD specification
 	 */
-	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
-	    (card->host_props.host_caps.vol_180_support) && (!card->host_props.is_spi)) {
+	if (request_1v8 && (card->flags & SD_1800MV_FLAG) != 0U &&
+	    card->bus_io.signal_voltage != SD_VOL_1_8_V) {
 		ret = sdmmc_switch_voltage(card);
 		if (ret) {
 			/* Disable host support for 1.8 V */
@@ -749,8 +767,23 @@ int sdmmc_card_init(struct sd_card *card)
 			return ret;
 		}
 	}
-	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
-	    sdmmc_host_uhs(&card->host_props) && !(card->host_props.is_spi)) {
+	/* The card is already signaling at 1.8 V. Do not repeat CMD11. */
+	if (sdmmc_retained_1v8(card)) {
+		if (!request_1v8) {
+			LOG_ERR("Cannot match the card's 1.8 V signaling");
+			return -EIO;
+		}
+		if (card->bus_io.signal_voltage != SD_VOL_1_8_V) {
+			ret = sdmmc_set_host_1v8(card);
+			if (ret != 0) {
+				return SD_RESTART;
+			}
+		}
+		card->card_voltage = SD_VOL_1_8_V;
+		card->flags |= SD_1800MV_FLAG;
+	}
+
+	if (request_1v8 && (card->flags & SD_1800MV_FLAG) != 0U) {
 		ret = sdmmc_init_uhs(card);
 		if (ret) {
 			LOG_ERR("UHS card init failed");

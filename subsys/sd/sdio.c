@@ -581,8 +581,8 @@ int sdio_card_init(struct sd_card *card)
 		ocr_arg |= SD_OCR_VDD29_30FLAG;
 	}
 	ocr_arg |= (SD_OCR_VDD32_33FLAG | SD_OCR_VDD33_34FLAG);
-	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) &&
-		card->host_props.host_caps.vol_180_support) {
+	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) &&
+	    !card->host_props.is_spi && card->host_props.host_caps.vol_180_support) {
 		/* See if the card also supports 1.8V */
 		ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
 	}
@@ -590,7 +590,8 @@ int sdio_card_init(struct sd_card *card)
 	if (ret) {
 		return ret;
 	}
-	if (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) {
+	if ((ocr_arg & SD_OCR_SWITCH_18_REQ_FLAG) != 0U &&
+	    (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) != 0U) {
 		LOG_DBG("Card supports 1.8V signalling");
 		card->flags |= SD_1800MV_FLAG;
 	}

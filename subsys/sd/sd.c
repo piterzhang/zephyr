@@ -227,14 +227,16 @@ static int sd_command_init(struct sd_card *card)
 #endif /* CONFIG_MMC_STACK */
 #ifdef CONFIG_SDIO_STACK
 	/* Attempt to initialize SDIO card */
-	if (!sdio_card_init(card)) {
-		return 0;
+	ret = sdio_card_init(card);
+	if (ret == 0 || ret == SD_RESTART) {
+		return ret;
 	}
 #endif /* CONFIG_SDIO_STACK */
 #ifdef CONFIG_SDMMC_STACK
-	/* Attempt to initialize SDMMC card */
-	if (!sdmmc_card_init(card)) {
-		return 0;
+	/* Once SD memory is identified, do not probe MMC on an I/O failure. */
+	if (sdmmc_card_probe(card) == 0) {
+		ret = sdmmc_card_init(card);
+		return ret == SD_RETRY ? -EIO : ret;
 	}
 #endif /* CONFIG_SDMMC_STACK */
 #ifdef CONFIG_MMC_STACK
@@ -282,6 +284,7 @@ int sd_init(const struct device *sdhc_dev, struct sd_card *card)
 	/* Initialize SDHC IO with defaults */
 	ret = sd_init_io(card);
 	if (ret) {
+		card->status = CARD_ERROR;
 		k_mutex_unlock(&card->lock);
 		return ret;
 	}
@@ -309,15 +312,19 @@ int sd_init(const struct device *sdhc_dev, struct sd_card *card)
 			return ret;
 		}
 		ret = sd_command_init(card);
-		if (ret) {
+		if (ret == SD_RESTART) {
+			/* Never expose an internal restart request to callers. */
+			ret = -EIO;
+		}
+		if (ret != 0) {
 			LOG_ERR("Failed to init SD card after I/O reset");
 			k_mutex_unlock(&card->lock);
 			return ret;
 		}
 	} else if (ret != 0) {
 		/* Initialization failed */
-		k_mutex_unlock(&card->lock);
 		card->status = CARD_ERROR;
+		k_mutex_unlock(&card->lock);
 		return ret;
 	}
 	/* Card initialization succeeded. */
