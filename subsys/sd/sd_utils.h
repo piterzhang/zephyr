@@ -29,10 +29,13 @@ enum sd_return_codes {
 };
 
 /* Checks SD status return codes */
-static inline int sd_check_response(struct sdhc_command *cmd)
+static inline int sd_check_response(const struct sd_card *card, const struct sdhc_command *cmd)
 {
-	if (cmd->response_type == SD_RSP_TYPE_R1) {
-		return (cmd->response[0U] & SD_R1_ERR_FLAGS);
+	/* Commands shared by SPI and native hosts encode both response types. */
+	if (!card->host_props.is_spi &&
+	    (cmd->response_type & SDHC_NATIVE_RESPONSE_MASK) == SD_RSP_TYPE_R1 &&
+	    (cmd->response[0] & SD_R1_ERR_FLAGS) != 0U) {
+		return -EIO;
 	}
 	return 0;
 }

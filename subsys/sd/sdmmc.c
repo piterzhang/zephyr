@@ -186,6 +186,10 @@ static int sdmmc_read_scr(struct sd_card *card)
 		LOG_DBG("ACMD51 failed: %d", ret);
 		return ret;
 	}
+	ret = sd_check_response(card, &cmd);
+	if (ret != 0) {
+		return ret;
+	}
 	/* Decode SCR */
 	raw_scr[0] = sys_be32_to_cpu(scr[0]);
 	raw_scr[1] = sys_be32_to_cpu(scr[1]);
@@ -261,7 +265,7 @@ static int sdmmc_set_bus_width(struct sd_card *card, enum sdhc_bus_width width)
 		LOG_DBG("Error on ACMD6: %d", ret);
 		return ret;
 	}
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		LOG_DBG("ACMD6 reports error, response 0x%x", cmd.response[0U]);
 		return ret;
@@ -287,6 +291,7 @@ static int sdmmc_switch(struct sd_card *card, enum sd_switch_arg mode, enum sd_g
 {
 	struct sdhc_command cmd = {0};
 	struct sdhc_data data = {0};
+	int ret;
 
 	cmd.opcode = SD_SWITCH;
 	cmd.arg = ((mode & 0x1U) << 31) | 0x00FFFFFF;
@@ -301,7 +306,11 @@ static int sdmmc_switch(struct sd_card *card, enum sd_switch_arg mode, enum sd_g
 	data.data = response;
 	data.timeout_ms = CONFIG_SD_DATA_TIMEOUT;
 
-	return sdhc_request(card->sdhc, &cmd, &data);
+	ret = sdhc_request(card->sdhc, &cmd, &data);
+	if (ret != 0) {
+		return ret;
+	}
+	return sd_check_response(card, &cmd);
 }
 
 static int sdmmc_read_switch(struct sd_card *card)

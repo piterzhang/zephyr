@@ -277,7 +277,7 @@ static int mmc_set_rca(struct sd_card *card)
 	if (ret) {
 		return ret;
 	}
-	ret = sd_check_response(&cmd);
+	ret = sd_check_response(card, &cmd);
 	if (ret) {
 		return ret;
 	}
