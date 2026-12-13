@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Rockchip RK806 power button. The driver requires exclusive use of the
+  PMIC interrupt line. Leave unrelated interrupt sources masked.
+
+compatible: "rockchip,rk806-pwrkey"
+
+on-bus: rk806
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  int-gpios:
+    type: phandle-array
+    required: true
+    description: PMIC interrupt output connected to a GPIO interrupt input.
