@@ -72,7 +72,7 @@
 
 /*
  * SD card drive and sample phase clocks, phase shifters in the CRU SDMMC_CON
- * registers; the CRU clock driver does not support them.
+ * registers, configured using clock_control_configure().
  */
 #define SCLK_SDMMC_DRV    685
 #define SCLK_SDMMC_SAMPLE 686
