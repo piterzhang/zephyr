@@ -595,8 +595,9 @@ Other notable changes
 
 * Boards
 
-  * On :zephyr:board:`rock_5b`, applications can control the microSD I/O supply
-    through the regulator API using the RK806 PMIC on SPI2.
+  * On :zephyr:board:`rock_5b`, applications can access the microSD slot alongside
+    eMMC. The host uses the RK806 PMIC on SPI2 to switch signaling voltage for
+    SDR50 and SDR104 cards.
 
   * :zephyr:board:`STM32L496G-DISCO <stm32l496g_disco>` supports the 1.54 inch 240x240 ST7789V TFT
     display, connected over the FMC parallel interface, and its capacitive touch panel. The display

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+if BOARD_ROCK_5B
+
+# The microSD signaling supply is RK806 PLDO5 on SPI2.
+configdefault SPI
+	default y if SDHC_DW_MMC_ROCKCHIP
+
+configdefault MFD
+	default y if SDHC_DW_MMC_ROCKCHIP
+
+configdefault REGULATOR
+	default y if SDHC_DW_MMC_ROCKCHIP
+
+configdefault SDHC_DW_MMC_IDMAC
+	default y
+
+endif # BOARD_ROCK_5B

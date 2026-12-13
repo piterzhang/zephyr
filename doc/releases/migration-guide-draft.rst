@@ -76,6 +76,12 @@ Kernel
 Boards
 ******
 
+* On :zephyr:board:`rock_5b`, enabling :kconfig:option:`CONFIG_DISK_ACCESS`
+  now registers both ``SD`` and ``emmc`` by default. The ``sdhc0`` alias still
+  selects eMMC. To keep an eMMC-only build, disable
+  :kconfig:option:`CONFIG_DISK_DRIVER_SDMMC` and
+  :kconfig:option:`CONFIG_SDHC_DW_MMC_ROCKCHIP`.
+
 * RW610 and RW612 SoCs using the default ``clock_init()`` now apply SVC
   voltage settings on cold boot and PM3 recovery. Applications or board code
   that configure custom BUCK levels must account for the SVC configuration

@@ -43,11 +43,67 @@ The onboard Ethernet interface is not currently supported by Zephyr.
 Power management
 ================
 
-The RK806 PMIC on SPI2 supplies the microSD I/O voltage through PLDO5
-(``vccio_sd_s0``). Applications using this supply through the regulator API
-must enable :kconfig:option:`CONFIG_CLOCK_CONTROL`, :kconfig:option:`CONFIG_SPI`,
-:kconfig:option:`CONFIG_MFD` and :kconfig:option:`CONFIG_REGULATOR`.
-Coordinate voltage changes with the SD host controller.
+The RK806 PMIC on SPI2 supplies the microSD signaling voltage through PLDO5
+(``vccio_sd_s0``). The SD host driver controls this regulator during voltage
+switching. Leave it under host control while the slot is in use. Changing
+PLDO5 does not power-cycle the card.
+
+The board enables :kconfig:option:`CONFIG_SPI`, :kconfig:option:`CONFIG_MFD`
+and :kconfig:option:`CONFIG_REGULATOR` by default when the microSD host
+driver is enabled. Enable these options explicitly to use the RK806
+independently of the host.
+
+microSD and eMMC
+================
+
+Both the single-core and SMP targets support the four-bit microSD slot.
+Enable :kconfig:option:`CONFIG_DISK_ACCESS` to use the Disk Access API.
+The two disks have distinct, case-sensitive names.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Medium
+     - Disk name
+     - Disk node label
+     - Host node label
+   * - microSD
+     - ``SD``
+     - ``sdmmc_disk``
+     - ``sdmmc``
+   * - eMMC
+     - ``emmc``
+     - ``emmc_disk``
+     - ``sdhci``
+
+The ``sdhc0`` alias selects eMMC. For microSD, use
+``DT_PROP(DT_NODELABEL(sdmmc_disk), disk_name)`` with the Disk Access API.
+Applications that use the SD stack directly can enable
+:kconfig:option:`CONFIG_SDMMC_STACK` and use ``DEVICE_DT_GET(DT_NODELABEL(sdmmc))``.
+Use one interface at a time for a given card.
+
+The slot supports 3.3 V High Speed and 1.8 V SDR50 and SDR104. The host
+requests up to 200 MHz. The firmware clock and divider determine the
+actual rate. Internal DMA transfers up to 256 KiB directly to or from
+cache-line-aligned, physically contiguous buffers in DMA-addressable RAM.
+The host uses programmed I/O for requests that do not fit. Disable
+:kconfig:option:`CONFIG_SDHC_DW_MMC_IDMAC` to force programmed I/O.
+
+To limit the slot to SDR50, use this devicetree overlay:
+
+.. code-block:: devicetree
+
+   &sdmmc {
+       sd-uhs-modes = "sdr50";
+       max-bus-freq = <100000000>;
+   };
+
+The :zephyr_file:`tests/boards/radxa/rock_5b/sdmmc` test compares
+single-block and multi-block reads without writing to the card. Use the
+``fixture_sdhc_readonly`` Twister fixture for this test. The generic
+:zephyr_file:`tests/subsys/sd/sdmmc` suite overrides ``sdhc0`` to select
+the microSD slot and writes and erases sectors. Only run it with an
+expendable card.
 
 Serial Port
 ===========
