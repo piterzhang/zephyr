@@ -8,6 +8,9 @@
 #ifndef ZEPHYR_SUBSYS_SD_SD_OPS_H_
 #define ZEPHYR_SUBSYS_SD_SD_OPS_H_
 
+/* Change only the host signaling level when the card already uses 1.8 V. */
+int sdmmc_set_host_1v8(struct sd_card *card);
+
 /*
  * Switches voltage of SD card to 1.8V, as described by
  * "Signal voltage switch procedure" in section 3.6.1 of SD host controller specification.

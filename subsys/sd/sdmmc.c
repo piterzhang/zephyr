@@ -231,6 +231,7 @@ static int sdmmc_set_blocklen(struct sd_card *card, uint32_t block_len)
 static int sdmmc_set_bus_width(struct sd_card *card, enum sdhc_bus_width width)
 {
 	struct sdhc_command cmd = {0};
+	struct sdhc_io io = card->bus_io;
 	int ret;
 
 	/*
@@ -271,10 +272,12 @@ static int sdmmc_set_bus_width(struct sd_card *card, enum sdhc_bus_width width)
 		return ret;
 	}
 	/* Card now has changed bus width. Change host bus width */
-	card->bus_io.bus_width = width;
-	ret = sdhc_set_io(card->sdhc, &card->bus_io);
+	io.bus_width = width;
+	ret = sdhc_set_io(card->sdhc, &io);
 	if (ret) {
 		LOG_DBG("Could not change host bus width");
+	} else {
+		card->bus_io = io;
 	}
 	return ret;
 }
@@ -355,42 +358,25 @@ static int sdmmc_read_switch(struct sd_card *card)
 	return 0;
 }
 
-static inline void sdmmc_select_bus_speed(struct sd_card *card)
+/* CMD6 advertises supported modes as bits, but selects one function number. */
+static uint8_t sdmmc_select_uhs_speed(const struct sd_card *card)
 {
-	/*
-	 * Note that function support is defined using bitfields, but function
-	 * selection is defined using values 0x0-0xF.
-	 */
-	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
-	    sdmmc_host_uhs(&card->host_props) && !(card->host_props.is_spi)) {
-		/* Select UHS mode timing */
-		if (card->host_props.host_caps.sdr104_support &&
-		    (card->switch_caps.bus_speed & UHS_SDR104_BUS_SPEED)) {
-			card->card_speed = SD_TIMING_SDR104;
-		} else if (card->host_props.host_caps.ddr50_support &&
-			   (card->switch_caps.bus_speed & UHS_DDR50_BUS_SPEED)) {
-			card->card_speed = SD_TIMING_DDR50;
-		} else if (card->host_props.host_caps.sdr50_support &&
-			   (card->switch_caps.bus_speed & UHS_SDR50_BUS_SPEED)) {
-			card->card_speed = SD_TIMING_SDR50;
-		} else if (card->switch_caps.bus_speed & UHS_SDR25_BUS_SPEED) {
-			card->card_speed = SD_TIMING_SDR25;
-		} else {
-			card->card_speed = SD_TIMING_SDR12;
-		}
-	} else {
-		/* Select HS mode timing */
-		if (card->host_props.host_caps.high_spd_support &&
-		    (card->switch_caps.bus_speed & HIGH_SPEED_BUS_SPEED)) {
-			card->card_speed = SD_TIMING_HIGH_SPEED;
-		} else {
-			card->card_speed = SD_TIMING_DEFAULT;
-		}
+	uint8_t modes = card->switch_caps.bus_speed;
+
+	if (card->host_props.host_caps.sdr104_support && (modes & UHS_SDR104_BUS_SPEED)) {
+		return SD_TIMING_SDR104;
 	}
+	if (card->host_props.host_caps.ddr50_support && (modes & UHS_DDR50_BUS_SPEED)) {
+		return SD_TIMING_DDR50;
+	}
+	if (card->host_props.host_caps.sdr50_support && (modes & UHS_SDR50_BUS_SPEED)) {
+		return SD_TIMING_SDR50;
+	}
+	return (modes & UHS_SDR25_BUS_SPEED) ? SD_TIMING_SDR25 : SD_TIMING_SDR12;
 }
 
 /* Selects driver type for SD card */
-static int sdmmc_select_driver_type(struct sd_card *card)
+static int sdmmc_select_driver_type(struct sd_card *card, struct sdhc_io *io)
 {
 	int ret = 0;
 	uint8_t *status = card->card_buffer;
@@ -401,23 +387,26 @@ static int sdmmc_select_driver_type(struct sd_card *card)
 	 */
 	if (card->host_props.host_caps.drv_type_c_support &&
 	    (card->switch_caps.sd_drv_type & SD_DRIVER_TYPE_C)) {
-		card->bus_io.driver_type = SD_DRIVER_TYPE_C;
-		/* Change drive strength */
-		ret = sdmmc_switch(card, SD_SWITCH_SET, SD_GRP_DRIVER_STRENGTH_MODE,
-				   (find_msb_set(SD_DRIVER_TYPE_C) - 1), status);
+		uint8_t function = find_msb_set(SD_DRIVER_TYPE_C) - 1;
+
+		ret = sdmmc_switch(card, SD_SWITCH_SET, SD_GRP_DRIVER_STRENGTH_MODE, function,
+				   status);
+		if (ret == 0 && (status[15] & 0xf) == function) {
+			io->driver_type = SD_DRIVER_TYPE_C;
+		}
 	}
 	return ret;
 }
 
 /* Sets current limit for SD card */
-static int sdmmc_set_current_limit(struct sd_card *card)
+static int sdmmc_set_current_limit(struct sd_card *card, uint8_t speed)
 {
 	int ret;
 	int max_current = -1;
 	uint8_t *status = card->card_buffer;
 
-	if ((card->card_speed != SD_TIMING_SDR50) && (card->card_speed != SD_TIMING_SDR104) &&
-	    (card->card_speed != SD_TIMING_DDR50)) {
+	if ((speed != SD_TIMING_SDR50) && (speed != SD_TIMING_SDR104) &&
+	    (speed != SD_TIMING_DDR50)) {
 		return 0; /* Cannot set current limit */
 	} else if (card->host_props.max_current_180 >= 800 &&
 		   (card->switch_caps.sd_current_limit & SD_MAX_CURRENT_800MA)) {
@@ -450,12 +439,11 @@ static int sdmmc_set_current_limit(struct sd_card *card)
 }
 
 /* Applies selected card bus speed to card and host */
-static int sdmmc_set_bus_speed(struct sd_card *card)
+static int sdmmc_set_bus_speed(struct sd_card *card, uint8_t speed, struct sdhc_io io)
 {
 	int ret;
 	uint8_t *status = card->card_buffer;
 	enum sdhc_timing_mode timing;
-	struct sdhc_io io = card->bus_io;
 	uint32_t card_clock;
 
 	/*
@@ -465,7 +453,7 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
 	    sdmmc_host_uhs(&card->host_props) && !(card->host_props.is_spi)) {
 		/* UHS mode */
-		switch (card->card_speed) {
+		switch (speed) {
 		case SD_TIMING_SDR104:
 			timing = SDHC_TIMING_SDR104;
 			card_clock = UHS_SDR104_MAX_DTR;
@@ -494,7 +482,7 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 	} else {
 		/* High speed/default mode */
 		card_clock = MIN(card->host_props.f_max, card->switch_caps.hs_max_dtr);
-		switch (card->card_speed) {
+		switch (speed) {
 		case SD_TIMING_HIGH_SPEED:
 			timing = SDHC_TIMING_HS;
 			break;
@@ -508,14 +496,13 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 	}
 
 	/* Switch bus speed */
-	ret = sdmmc_switch(card, SD_SWITCH_SET, SD_GRP_TIMING_MODE, card->card_speed, status);
+	ret = sdmmc_switch(card, SD_SWITCH_SET, SD_GRP_TIMING_MODE, speed, status);
 	if (ret) {
 		LOG_DBG("Failed to switch SD card speed");
 		return ret;
 	}
-	if ((status[16] & 0xF) != card->card_speed) {
+	if ((status[16] & 0xF) != speed) {
 		LOG_WRN("Card did not accept new speed");
-		card->card_speed = SD_TIMING_DEFAULT;
 		return -EIO;
 	}
 
@@ -529,6 +516,7 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 		return ret;
 	}
 	card->bus_io = io;
+	card->card_speed = speed;
 	return 0;
 }
 
@@ -537,6 +525,8 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
  */
 static int sdmmc_init_uhs(struct sd_card *card)
 {
+	struct sdhc_io io;
+	uint8_t speed;
 	int ret;
 
 	/* Raise bus width to 4 bits */
@@ -547,20 +537,21 @@ static int sdmmc_init_uhs(struct sd_card *card)
 	}
 
 	/* Select bus speed for card depending on host and card capability*/
-	sdmmc_select_bus_speed(card);
+	speed = sdmmc_select_uhs_speed(card);
+	io = card->bus_io;
 	/* Now, set the driver strength for the card */
-	ret = sdmmc_select_driver_type(card);
+	ret = sdmmc_select_driver_type(card, &io);
 	if (ret) {
 		LOG_DBG("Failed to select new driver type");
 		return ret;
 	}
-	ret = sdmmc_set_current_limit(card);
+	ret = sdmmc_set_current_limit(card, speed);
 	if (ret) {
 		LOG_DBG("Failed to set card current limit");
 		return ret;
 	}
 	/* Apply the bus speed selected earlier */
-	ret = sdmmc_set_bus_speed(card);
+	ret = sdmmc_set_bus_speed(card, speed, io);
 	if (ret) {
 		LOG_DBG("Failed to set card bus speed");
 		return ret;
@@ -591,15 +582,37 @@ static int sdmmc_init_hs(struct sd_card *card)
 		/* No high speed support. Leave card untouched */
 		return 0;
 	}
-	/* Select bus speed for card depending on host and card capability*/
-	sdmmc_select_bus_speed(card);
-	/* Apply selected bus speed */
-	ret = sdmmc_set_bus_speed(card);
+	ret = sdmmc_set_bus_speed(card, SD_TIMING_HIGH_SPEED, card->bus_io);
 	if (ret) {
 		LOG_ERR("Failed to switch card to HS mode");
 		return ret;
 	}
 	return 0;
+}
+
+/* Only a failed probe should allow fallback to the MMC protocol. */
+int sdmmc_card_probe(struct sd_card *card)
+{
+	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_SPI_MODE) && card->host_props.is_spi) {
+		return sdmmc_spi_send_ocr(card, 0U);
+	}
+	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
+		return sdmmc_send_ocr(card, 0U);
+	}
+	return -ENOTSUP;
+}
+
+/*
+ * CMD0 does not restore 3.3 V on a card that retained power. Such a card
+ * may clear S18A but still expose UHS-only functions in CMD6 group 1.
+ * Bits 0 and 1 alone are ambiguous with default and high speed at 3.3 V.
+ */
+static bool sdmmc_retained_1v8(const struct sd_card *card)
+{
+	const uint8_t modes = UHS_SDR50_BUS_SPEED | UHS_SDR104_BUS_SPEED | UHS_DDR50_BUS_SPEED;
+
+	return (card->flags & SD_1800MV_FLAG) == 0U && card->sd_version >= SD_SPEC_VER3_0 &&
+	       (card->flags & SD_4BITS_WIDTH) != 0U && (card->switch_caps.bus_speed & modes) != 0U;
 }
 
 /*
@@ -611,29 +624,24 @@ int sdmmc_card_init(struct sd_card *card)
 	int ret;
 	uint32_t ocr_arg = 0U;
 	uint32_t cid[4] = {0};
+	struct sdhc_io io;
+	bool can_use_uhs = IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) &&
+			   IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) &&
+			   !card->host_props.is_spi && card->host_props.bus_4_bit_support &&
+			   sdmmc_host_uhs(&card->host_props);
+	bool request_1v8 = can_use_uhs && (card->flags & SD_SDHC_FLAG) != 0U;
 
-	/* First send a probing OCR */
-	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_SPI_MODE) && card->host_props.is_spi) {
-		/* Probe SPI card with CMD58*/
-		ret = sdmmc_spi_send_ocr(card, ocr_arg);
-	} else if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
-		/* Probe Native card with ACMD41 */
-		ret = sdmmc_send_ocr(card, ocr_arg);
-	} else {
-		return -ENOTSUP;
-	}
-	if (ret) {
-		return ret;
-	}
-	/* Card responded to ACMD41, type is SDMMC */
+	/* A new card may not implement SWITCH_FUNC. */
+	card->switch_caps = (struct sd_switch_caps){0};
+	card->sd_version = 0;
+	card->card_speed = SD_TIMING_DEFAULT;
+
+	/* The native ACMD41 or SPI CMD58 probe succeeded. */
 	card->type = CARD_SDMMC;
 
 	if (card->flags & SD_SDHC_FLAG) {
-		if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE)) {
-			/* High capacity card. See if host supports 1.8V */
-			if (card->host_props.host_caps.vol_180_support) {
-				ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
-			}
+		if (request_1v8) {
+			ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
 		}
 		/* Set host high capacity support flag */
 		ocr_arg |= SD_OCR_HOST_CAP_FLAG;
@@ -667,7 +675,7 @@ int sdmmc_card_init(struct sd_card *card)
 	if (card->ocr & SD_OCR_CARD_CAP_FLAG) {
 		card->flags |= SD_HIGH_CAPACITY_FLAG;
 	}
-	if (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) {
+	if (request_1v8 && (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) != 0U) {
 		LOG_DBG("Card supports 1.8V signaling");
 		card->flags |= SD_1800MV_FLAG;
 	}
@@ -680,8 +688,8 @@ int sdmmc_card_init(struct sd_card *card)
 	 * switch to new signal voltage using "signal voltage switch procedure"
 	 * described in SD specification
 	 */
-	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
-	    (card->host_props.host_caps.vol_180_support) && (!card->host_props.is_spi)) {
+	if (request_1v8 && (card->flags & SD_1800MV_FLAG) != 0U &&
+	    card->bus_io.signal_voltage != SD_VOL_1_8_V) {
 		ret = sdmmc_switch_voltage(card);
 		if (ret) {
 			/* Disable host support for 1.8 V */
@@ -726,18 +734,20 @@ int sdmmc_card_init(struct sd_card *card)
 	 * With card in data transfer state, we can set SD clock to maximum
 	 * frequency for non high speed mode (25Mhz)
 	 */
+	io = card->bus_io;
 	if (card->host_props.f_max < SD_CLOCK_25MHZ) {
 		LOG_INF("Maximum SD clock is under 25MHz, using clock of %dHz",
 			card->host_props.f_max);
-		card->bus_io.clock = card->host_props.f_max;
+		io.clock = card->host_props.f_max;
 	} else {
-		card->bus_io.clock = SD_CLOCK_25MHZ;
+		io.clock = SD_CLOCK_25MHZ;
 	}
-	ret = sdhc_set_io(card->sdhc, &card->bus_io);
+	ret = sdhc_set_io(card->sdhc, &io);
 	if (ret) {
 		LOG_ERR("Failed to raise bus frequency to 25MHz");
 		return ret;
 	}
+	card->bus_io = io;
 	/* Read SD SCR (SD configuration register),
 	 * to get supported bus width
 	 */
@@ -753,8 +763,23 @@ int sdmmc_card_init(struct sd_card *card)
 			return ret;
 		}
 	}
-	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && (card->flags & SD_1800MV_FLAG) &&
-	    sdmmc_host_uhs(&card->host_props) && !(card->host_props.is_spi)) {
+	/* The card is already signaling at 1.8 V. Do not repeat CMD11. */
+	if (!card->host_props.is_spi && sdmmc_retained_1v8(card)) {
+		if (!can_use_uhs) {
+			LOG_ERR("Cannot match the card's 1.8 V signaling");
+			return -EIO;
+		}
+		if (card->bus_io.signal_voltage != SD_VOL_1_8_V) {
+			ret = sdmmc_set_host_1v8(card);
+			if (ret != 0) {
+				return SD_RESTART;
+			}
+		}
+		card->card_voltage = SD_VOL_1_8_V;
+		card->flags |= SD_1800MV_FLAG;
+	}
+
+	if (can_use_uhs && (card->flags & SD_1800MV_FLAG) != 0U) {
 		ret = sdmmc_init_uhs(card);
 		if (ret) {
 			LOG_ERR("UHS card init failed");

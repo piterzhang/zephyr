@@ -322,13 +322,45 @@ int card_read_cid(struct sd_card *card, uint32_t *cid)
 	return 0;
 }
 
+int sdmmc_set_host_1v8(struct sd_card *card)
+{
+	struct sdhc_io io = card->bus_io;
+	uint32_t saved_clock = io.clock;
+	int ret;
+
+	/* Record only settings the host has accepted, including on error. */
+	io.clock = 0;
+	ret = sdhc_set_io(card->sdhc, &io);
+	if (ret != 0) {
+		return ret;
+	}
+	card->bus_io = io;
+
+	io.signal_voltage = SD_VOL_1_8_V;
+	ret = sdhc_set_io(card->sdhc, &io);
+	if (ret != 0) {
+		return ret;
+	}
+	card->bus_io = io;
+
+	/* Keep SDCLK gated for at least 5 ms during the voltage change. */
+	sd_delay(10);
+	io.clock = saved_clock;
+	ret = sdhc_set_io(card->sdhc, &io);
+	if (ret != 0) {
+		return ret;
+	}
+	card->bus_io = io;
+	return 0;
+}
+
 /*
  * Implements signal voltage switch procedure described in section 3.6.1 of
  * SD host controller specification.
  */
 int sdmmc_switch_voltage(struct sd_card *card)
 {
-	int ret, sd_clock;
+	int ret;
 	struct sdhc_command cmd;
 
 	/* Check to make sure card supports 1.8V */
@@ -359,39 +391,18 @@ int sdmmc_switch_voltage(struct sd_card *card)
 	 * cycle. Some cards will only drive these
 	 * lines low briefly, so we should check as soon as possible
 	 */
-	if (!(sdhc_card_busy(card->sdhc))) {
+	ret = sdhc_card_busy(card->sdhc);
+	if (ret == 0) {
 		/* Delay 1ms to allow card to drive lines low */
 		sd_delay(1);
-		if (!sdhc_card_busy(card->sdhc)) {
-			/* Card did not drive CMD and DAT lines low */
-			LOG_DBG("Card did not drive DAT lines low");
-			return -EAGAIN;
-		}
+		ret = sdhc_card_busy(card->sdhc);
 	}
-	/*
-	 * Per SD spec (section "Timing to Switch Signal Voltage"),
-	 * host must gate clock at least 5ms.
-	 */
-	sd_clock = card->bus_io.clock;
-	card->bus_io.clock = 0;
-	ret = sdhc_set_io(card->sdhc, &card->bus_io);
-	if (ret) {
-		LOG_DBG("Failed to gate SD clock");
-		return ret;
+	if (ret <= 0) {
+		LOG_DBG("Card did not drive DAT lines low");
+		return ret < 0 ? ret : -EAGAIN;
 	}
-	/* Now that clock is gated, change signal voltage */
-	card->bus_io.signal_voltage = SD_VOL_1_8_V;
-	ret = sdhc_set_io(card->sdhc, &card->bus_io);
-	if (ret) {
-		LOG_DBG("Failed to switch SD host to 1.8V");
-		return ret;
-	}
-	sd_delay(10); /* Gate for 10ms, even though spec requires 5 */
-	/* Restart the clock */
-	card->bus_io.clock = sd_clock;
-	ret = sdhc_set_io(card->sdhc, &card->bus_io);
-	if (ret) {
-		LOG_ERR("Failed to restart SD clock");
+	ret = sdmmc_set_host_1v8(card);
+	if (ret != 0) {
 		return ret;
 	}
 	/*
@@ -399,9 +410,10 @@ int sdmmc_switch_voltage(struct sd_card *card)
 	 * DAT[3:0] high within 1ms, switch failed
 	 */
 	sd_delay(1);
-	if (sdhc_card_busy(card->sdhc)) {
+	ret = sdhc_card_busy(card->sdhc);
+	if (ret != 0) {
 		LOG_DBG("Card failed to switch voltages");
-		return -EAGAIN;
+		return ret < 0 ? ret : -EAGAIN;
 	}
 	card->card_voltage = SD_VOL_1_8_V;
 	LOG_INF("Card switched to 1.8V signaling");
