@@ -255,7 +255,10 @@ int scmi_clock_config_set(struct scmi_protocol *proto,
 
 	msg.hdr = SCMI_MESSAGE_HDR_MAKE(CLOCK_CONFIG_SET,
 					SCMI_COMMAND, proto->id, 0x0);
-	msg.len = sizeof(*cfg);
+	/* Before Clock v3.0, CLOCK_CONFIG_SET ends after the attributes word. */
+	msg.len = SCMI_PROTO_VER_MAJOR(proto->version) < 3U
+			  ? offsetof(struct scmi_clock_config, extended_cfg_val)
+			  : sizeof(*cfg);
 	msg.content = cfg;
 
 	reply.hdr = msg.hdr;
