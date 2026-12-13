@@ -13,6 +13,15 @@
 		reg = <0>;
 		spi-max-frequency = <1000000>;
 
+		/* PWRCTRL1 is reserved for system power control. */
+		rk806_gpio: gpio {
+			compatible = "rockchip,rk806-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <3>;
+			gpio-reserved-ranges = <0 1>;
+		};
+
 		regulators {
 			compatible = "rockchip,rk806-regulator";
 
