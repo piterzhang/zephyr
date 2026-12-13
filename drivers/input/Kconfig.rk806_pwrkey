@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+config INPUT_RK806_PWRKEY
+	bool "Rockchip RK806 power key"
+	default y
+	depends on DT_HAS_ROCKCHIP_RK806_PWRKEY_ENABLED
+	depends on MFD_RK806 && GPIO
+	help
+	  Report RK806 power button presses and releases through the input
+	  subsystem. The driver handles the PMIC interrupt in a workqueue.
