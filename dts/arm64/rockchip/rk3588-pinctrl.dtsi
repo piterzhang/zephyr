@@ -56,6 +56,40 @@
 			};
 		};
 
+		/omit-if-no-ref/ sdmmc_bus4: sdmmc-bus4 {
+			group1 {
+				pinmux = <RK3588_PIN_SDMMC_D0>,
+					 <RK3588_PIN_SDMMC_D1>,
+					 <RK3588_PIN_SDMMC_D2>,
+					 <RK3588_PIN_SDMMC_D3>;
+				bias-pull-up;
+				rockchip,drive-strength-ohms = <50>;
+			};
+		};
+
+		/omit-if-no-ref/ sdmmc_clk: sdmmc-clk {
+			group1 {
+				pinmux = <RK3588_PIN_SDMMC_CLK>;
+				bias-disable;
+				rockchip,drive-strength-ohms = <25>;
+			};
+		};
+
+		/omit-if-no-ref/ sdmmc_cmd: sdmmc-cmd {
+			group1 {
+				pinmux = <RK3588_PIN_SDMMC_CMD>;
+				bias-pull-up;
+				rockchip,drive-strength-ohms = <50>;
+			};
+		};
+
+		/omit-if-no-ref/ sdmmc_det: sdmmc-det {
+			group1 {
+				pinmux = <RK3588_PIN_SDMMC_DET>;
+				bias-pull-up;
+			};
+		};
+
 		/omit-if-no-ref/ spi2m2_cs0: spi2m2-cs0 {
 			group1 {
 				pinmux = <RK3588_PIN_SPI2_CS0_M2>;
