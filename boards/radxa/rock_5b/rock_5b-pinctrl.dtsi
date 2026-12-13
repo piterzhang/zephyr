@@ -8,6 +8,13 @@
 &pinctrl {
 	status = "okay";
 
+	pmic_int_l: pmic-int-l {
+		group1 {
+			pinmux = <RK3588_PINMUX(0, 7, 1)>;
+			bias-disable;
+		};
+	};
+
 	uart2_default: uart2-default {
 		group1 {
 			pinmux = <RK3588_PIN_UART2_TX_M0>;
