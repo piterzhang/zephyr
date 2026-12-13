@@ -373,7 +373,7 @@ static inline void sdmmc_select_bus_speed(struct sd_card *card)
 		} else if (card->host_props.host_caps.sdr50_support &&
 			   (card->switch_caps.bus_speed & UHS_SDR50_BUS_SPEED)) {
 			card->card_speed = SD_TIMING_SDR50;
-		} else if (card->switch_caps.bus_speed & UHS_SDR12_BUS_SPEED) {
+		} else if (card->switch_caps.bus_speed & UHS_SDR25_BUS_SPEED) {
 			card->card_speed = SD_TIMING_SDR25;
 		} else {
 			card->card_speed = SD_TIMING_SDR12;
@@ -455,6 +455,7 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 	int ret;
 	uint8_t *status = card->card_buffer;
 	enum sdhc_timing_mode timing;
+	struct sdhc_io io = card->bus_io;
 	uint32_t card_clock;
 
 	/*
@@ -514,17 +515,20 @@ static int sdmmc_set_bus_speed(struct sd_card *card)
 	}
 	if ((status[16] & 0xF) != card->card_speed) {
 		LOG_WRN("Card did not accept new speed");
-	} else {
-		/* Change host bus speed */
-		card->bus_io.timing = timing;
-		card->bus_io.clock = card_clock;
-		LOG_DBG("Setting bus clock to: %d", card->bus_io.clock);
-		ret = sdhc_set_io(card->sdhc, &card->bus_io);
-		if (ret) {
-			LOG_ERR("Failed to change host bus speed");
-			return ret;
-		}
+		card->card_speed = SD_TIMING_DEFAULT;
+		return -EIO;
 	}
+
+	/* Change host bus speed */
+	io.timing = timing;
+	io.clock = card_clock;
+	LOG_DBG("Setting bus clock to: %d", io.clock);
+	ret = sdhc_set_io(card->sdhc, &io);
+	if (ret != 0) {
+		LOG_ERR("Failed to change host bus speed");
+		return ret;
+	}
+	card->bus_io = io;
 	return 0;
 }
 
