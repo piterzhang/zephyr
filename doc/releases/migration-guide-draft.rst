@@ -76,6 +76,12 @@ Kernel
 Boards
 ******
 
+* On :zephyr:board:`rock_5b`, enabling :kconfig:option:`CONFIG_DISK_ACCESS`
+  now registers both ``SD`` and ``emmc`` by default. The ``sdhc0`` alias still
+  selects eMMC. To keep an eMMC-only build, disable
+  :kconfig:option:`CONFIG_DISK_DRIVER_SDMMC` and
+  :kconfig:option:`CONFIG_SDHC_DW_MMC_RK3588`.
+
 * Renesas RA8 Cortex-M85 cores now enable cache management by default. To keep this change
   from turning on the data cache, RA8E1, RA8M1, and RA8T1 now disable it by default.
   Applications that rely on the data cache on these three series must set
