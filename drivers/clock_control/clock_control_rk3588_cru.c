@@ -13,6 +13,8 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/clock_control/clock_control_rk3588.h>
+#include <zephyr/spinlock.h>
 #include <zephyr/dt-bindings/clock/rk3588-cru.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/device_mmio.h>
@@ -303,6 +305,7 @@ struct clock_control_rk3588_config {
 
 struct clock_control_rk3588_data {
 	DEVICE_MMIO_RAM;
+	struct k_spinlock phase_lock;
 };
 
 static const struct rk3588_cru_node *rk3588_cru_node_lookup(uint16_t clk_id)
@@ -868,11 +871,60 @@ static int clock_control_rk3588_set_rate(const struct device *dev, clock_control
 	return rk3588_cru_node_set_rate(DEVICE_MMIO_GET(dev), node, (uint32_t)req_rate);
 }
 
+/* RK3588 TRM Part 1, CRU_SDMMC_CON0/1, and Part 2, table 3-15. */
+#define SDMMC_DRIVE    0xc30U
+#define SDMMC_SAMPLE   0xc34U
+#define SDMMC_INIT     BIT(0)
+#define SDMMC_QUADRANT GENMASK(2, 1)
+#define SDMMC_DELAY    GENMASK(10, 3)
+#define SDMMC_FINE     BIT(11)
+#define SDMMC_PHASE    (SDMMC_QUADRANT | SDMMC_DELAY | SDMMC_FINE)
+
+static int clock_control_rk3588_configure(const struct device *dev, clock_control_subsys_t sys,
+					  void *data)
+{
+	struct clock_control_rk3588_data *cru = dev->data;
+	const struct rk3588_sdmmc_phase *phase = data;
+	mm_reg_t base = DEVICE_MMIO_GET(dev);
+	uint32_t reg;
+	uint32_t value;
+	int ret = 0;
+
+	switch ((uintptr_t)sys) {
+	case SCLK_SDMMC_DRV:
+		reg = SDMMC_DRIVE;
+		break;
+	case SCLK_SDMMC_SAMPLE:
+		reg = SDMMC_SAMPLE;
+		break;
+	default:
+		return -ENOTSUP;
+	}
+	if (phase == NULL || phase->quadrant > 3U) {
+		return -EINVAL;
+	}
+	value = FIELD_PREP(SDMMC_QUADRANT, phase->quadrant) | FIELD_PREP(SDMMC_DELAY, phase->taps) |
+		(phase->taps != 0U ? SDMMC_FINE : 0U);
+
+	/* Both outputs share the same clock generator reset. */
+	K_SPINLOCK(&cru->phase_lock) {
+		sys_write32((SDMMC_INIT << 16) | SDMMC_INIT, base + SDMMC_DRIVE);
+		sys_write32((SDMMC_PHASE << 16) | value, base + reg);
+		sys_write32(SDMMC_INIT << 16, base + SDMMC_DRIVE);
+		if ((sys_read32(base + reg) & SDMMC_PHASE) != value ||
+		    (sys_read32(base + SDMMC_DRIVE) & SDMMC_INIT) != 0U) {
+			ret = -EIO;
+		}
+	}
+	return ret;
+}
+
 static DEVICE_API(clock_control, clock_control_rk3588_api) = {
 	.on = clock_control_rk3588_on,
 	.off = clock_control_rk3588_off,
 	.get_rate = clock_control_rk3588_get_rate,
 	.set_rate = clock_control_rk3588_set_rate,
+	.configure = clock_control_rk3588_configure,
 };
 
 static struct clock_control_rk3588_data rk3588_cru_data;
