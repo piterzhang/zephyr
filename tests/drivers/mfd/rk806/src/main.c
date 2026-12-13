@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/mfd/rk806.h>
 #include <zephyr/drivers/regulator.h>
 #include <zephyr/drivers/spi.h>
@@ -177,3 +178,35 @@ ZTEST(rk806, test_pldo5)
 }
 
 ZTEST_SUITE(rk806, NULL, setup, NULL, NULL, NULL);
+
+ZTEST(rk806, test_pwrctrl)
+{
+	const struct device *port = DEVICE_DT_GET(DT_NODELABEL(rk806_gpio));
+	gpio_port_pins_t in, out;
+	gpio_port_value_t val;
+
+	zassert_true(device_is_ready(port));
+	regs[0x62] = 0x82;
+	regs[0x63] = 0xa4;
+	regs[0x71] = 0x11;
+	zassert_equal(gpio_pin_configure(port, 2, GPIO_OUTPUT), -EBUSY);
+	zassert_equal(regs[0x63], 0xa4);
+	regs[0x63] = 0xa0;
+	zassert_ok(gpio_pin_configure(port, 1, GPIO_OUTPUT_HIGH));
+	zassert_equal(regs[0x62], 0xd2);
+	zassert_equal(regs[0x71], 0x33);
+	zassert_ok(gpio_pin_configure(port, 2, GPIO_INPUT));
+	zassert_equal(regs[0x63], 0xa5);
+	zassert_ok(gpio_port_get_direction(port, 6, &in, &out));
+	zassert_equal(in, BIT(2));
+	zassert_equal(out, BIT(1));
+	zassert_equal(gpio_port_clear_bits_raw(port, 6), -EACCES);
+	zassert_ok(gpio_port_get_raw(port, &val));
+	zassert_equal(val, BIT(1));
+	zassert_ok(gpio_port_toggle_bits(port, BIT(1)));
+	zassert_equal(regs[0x71], 0x13);
+	zassert_ok(gpio_pin_configure(port, 1, GPIO_DISCONNECTED));
+	zassert_equal(regs[0x62], 0x82);
+	zassert_ok(gpio_pin_configure(port, 2, GPIO_DISCONNECTED));
+	zassert_equal(regs[0x63], 0xa0);
+}
