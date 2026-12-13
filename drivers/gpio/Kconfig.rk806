@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+config GPIO_RK806
+	bool "Rockchip RK806 PWRCTRL GPIO"
+	default y
+	depends on DT_HAS_ROCKCHIP_RK806_GPIO_ENABLED && MFD_RK806
+	help
+	  Use unassigned PWRCTRL pins on an RK806 PMIC as GPIOs.
+
+config GPIO_RK806_INIT_PRIORITY
+	int "RK806 GPIO initialization priority"
+	default 85
+	depends on GPIO_RK806
+	help
+	  Initialize the GPIO port after its RK806 parent.
