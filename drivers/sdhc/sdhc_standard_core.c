@@ -1285,9 +1285,13 @@ int sdhc_standard_error_recovery(const struct device *dev, const struct sdhc_com
 	uint16_t abort_error = 0U;
 	int ret;
 
-	/* (2)-(4) Reset the CMD line; Auto CMD12 Error Recovery starts with it as well */
-	if ((error & (SDHC_REG_ERROR_INT_STAT_CMD_LINE_MASK |
-		      SDHC_REG_ERROR_INT_STAT_AUTO_CMD)) != 0U) {
+	/*
+	 * (2)-(4) Reset the CMD line; Auto CMD12 Error Recovery starts with it as well.
+	 * A software timeout leaves error zero while the controller may still hold
+	 * Command Inhibit (CMD) or (DAT), so reset both circuits in that case too.
+	 */
+	if ((error == 0U) || ((error & (SDHC_REG_ERROR_INT_STAT_CMD_LINE_MASK |
+					SDHC_REG_ERROR_INT_STAT_AUTO_CMD)) != 0U)) {
 		ret = sdhc_standard_reset_mask(dev, SDHC_REG_SW_RESET_CMD);
 		if (ret != 0) {
 			return ret;
@@ -1295,8 +1299,8 @@ int sdhc_standard_error_recovery(const struct device *dev, const struct sdhc_com
 	}
 
 	/* (5)-(7) Reset the DAT line */
-	if ((error & (SDHC_REG_ERROR_INT_STAT_DAT_LINE_MASK |
-		      SDHC_REG_ERROR_INT_STAT_ADMA)) != 0U) {
+	if ((error == 0U) || ((error & (SDHC_REG_ERROR_INT_STAT_DAT_LINE_MASK |
+					SDHC_REG_ERROR_INT_STAT_ADMA)) != 0U)) {
 		ret = sdhc_standard_reset_mask(dev, SDHC_REG_SW_RESET_DAT);
 		if (ret != 0) {
 			return ret;
