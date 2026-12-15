@@ -137,7 +137,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		io->timing = ios->timing;
 	}
 
-	if (ios->clock != io->clock) {
+	if ((io->power_mode != SDHC_POWER_OFF) && (ios->clock != io->clock)) {
 		ret = sdhc_dwcmshc_set_clock(dev, ios->clock);
 		if (ret != 0) {
 			io->clock = 0;
@@ -154,11 +154,11 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		io->bus_width = ios->bus_width;
 	}
 
-	if (ios->clock != 0 && data->init_clocks_needed) {
+	if ((io->clock != 0) && data->init_clocks_needed) {
 		/* Delay 74 clock cycles for SD card initialization */
 		uint32_t delay_us =
-			MAX(DIV_ROUND_UP(SDHC_STANDARD_INIT_CLOCK_CYCLES * USEC_PER_SEC,
-			    ios->clock), SDHC_STANDARD_MIN_INIT_DELAY_US);
+			MAX(DIV_ROUND_UP(SDHC_STANDARD_INIT_CLOCK_CYCLES * USEC_PER_SEC, io->clock),
+			    SDHC_STANDARD_MIN_INIT_DELAY_US);
 
 		k_usleep(delay_us);
 		data->init_clocks_needed = false;
