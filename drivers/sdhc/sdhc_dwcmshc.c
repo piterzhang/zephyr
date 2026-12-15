@@ -96,6 +96,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		if (ios->power_mode == SDHC_POWER_OFF) {
 			sdhc_standard_power_off(dev);
 			io->clock = 0;
+			data->tuned = false;
 		} else {
 			data->init_clocks_needed = true;
 			ret = sdhc_standard_power_on(dev);
@@ -130,6 +131,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		}
 		io->clock = 0;
 
+		data->tuned = false;
 		ret = sdhc_dwcmshc_set_timing(dev, ios->timing);
 		if (ret != 0) {
 			goto out;
