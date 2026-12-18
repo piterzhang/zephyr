@@ -1220,6 +1220,7 @@ static int imx_usdhc_init(const struct device *dev)
 	 * for USDHC platforms in native Zephyr, we can convert to sdhc_standard_host_init.
 	 */
 	sdhc_standard_capabilities_init(dev);
+	sdhc_common_dt_props_restrict(&std_data->props, &std_cfg->common);
 
 	/* Read host controller properties */
 	imx_usdhc_init_host_props(dev);

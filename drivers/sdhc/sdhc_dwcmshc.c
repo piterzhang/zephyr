@@ -248,14 +248,8 @@ int sdhc_dwcmshc_init(const struct device *dev)
 		return ret;
 	}
 
-	/* Restrict hardware capabilities to the wiring and platform hooks available. */
-	if (config->standard.common.bus_width < 8U) {
-		props->host_caps.bus_8_bit_support = 0U;
-	}
-	if (!props->host_caps.bus_8_bit_support) {
-		props->hs400_support = false;
-	}
-	if (!props->hs400_support || (config->ops == NULL) || (config->ops->set_ios_post == NULL)) {
+	/* Enhanced strobe requires platform hooks to configure the vendor strobe path. */
+	if ((config->ops == NULL) || (config->ops->set_ios_post == NULL)) {
 		props->hs400_enhanced_strobe_support = false;
 	}
 

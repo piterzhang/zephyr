@@ -765,6 +765,7 @@ void sdhc_standard_capabilities_init(const struct device *dev);
  * 1. Maps the controller's MMIO register block into the CPU address space.
  * 2. Populates host properties from the device tree configuration.
  * 3. Reads and parses the hardware capability registers.
+ * 4. Restricts host properties with the device tree configuration.
  *
  * Must be called from the driver's @c init callback before invoking any
  * other standard host core API.

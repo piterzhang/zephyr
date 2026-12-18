@@ -1747,6 +1747,7 @@ static int bcm2712_setup(const struct device *dev)
 	DEVICE_MMIO_NAMED_MAP(dev, sdhc_base, K_MEM_CACHE_NONE);
 	sdhc_common_dt_props_init(props, &config->host.common);
 	sdhc_standard_capabilities_init(dev);
+	sdhc_common_dt_props_restrict(props, &config->host.common);
 	k_mutex_init(&data->lock);
 	k_event_init(&data->irq_event);
 	sdr50 = props->host_caps.sdr50_support != 0U;

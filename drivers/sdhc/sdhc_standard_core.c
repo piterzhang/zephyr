@@ -233,8 +233,6 @@ void sdhc_standard_capabilities_init(const struct device *dev)
 		(val & SDHC_REG_CAPABILITIES_CM_MASK) >> SDHC_REG_CAPABILITIES_CM_SHIFT;
 	caps->adma3_support = 0; /* Not supported in SDHC Specification v3.00 */
 	caps->vdd2_180_support = 0; /* Not supported in SDHC Specification v3.00 */
-
-	sdhc_common_dt_caps_restrict(caps, &DEV_CFG(dev)->common);
 }
 
 void sdhc_standard_host_init(const struct device *dev)
@@ -249,6 +247,7 @@ void sdhc_standard_host_init(const struct device *dev)
 
 	/* Host capabilities init */
 	sdhc_standard_capabilities_init(dev);
+	sdhc_common_dt_props_restrict(&data->props, &cfg->common);
 }
 
 /* Timeout of a software reset, in milliseconds */
@@ -1839,6 +1838,7 @@ int sdhc_standard_init(const struct device *dev)
 	}
 
 	sdhc_standard_capabilities_init(dev);
+	sdhc_common_dt_props_restrict(&data->props, &DEV_CFG(dev)->common);
 	data->io = (struct sdhc_io){0};
 	data->tuned = false;
 	data->retune_hold = false;
