@@ -16,8 +16,26 @@
 
 #include "sdhc_standard_core.h"
 
-/* DWC MSHC eMMC HS400 mode encoding in HOST_CTRL2[2:0]. */
-#define DWCMSHC_CTRL_UHS_HS400 0x0007U
+/* DWC MSHC HOST_CTRL2[2:0] encodings in eMMC mode. */
+#define DWCMSHC_CTRL_EMMC_LEGACY 0x0000U
+#define DWCMSHC_CTRL_EMMC_HS_SDR 0x0001U
+#define DWCMSHC_CTRL_EMMC_HS200  0x0003U
+#define DWCMSHC_CTRL_EMMC_HS_DDR 0x0004U
+#define DWCMSHC_CTRL_EMMC_HS400  0x0007U
+
+/* DWC MSHC Vendor Specific Area 1 pointer and register offsets. */
+#define DWCMSHC_P_VENDOR_AREA1     0xe8U
+#define DWCMSHC_AREA1_MASK         GENMASK(11, 0)
+#define DWCMSHC_AREA1_DEFAULT      0x500U
+#define DWCMSHC_HOST_CTRL3         0x08U
+#define DWCMSHC_CMD_CONFLICT_CHECK BIT(0)
+#define DWCMSHC_EMMC_CONTROL       0x2cU
+#define DWCMSHC_CARD_IS_EMMC       BIT(0)
+#define DWCMSHC_ENHANCED_STROBE    BIT(8)
+#define DWCMSHC_EMMC_ATCTRL        0x40U
+#define DWCMSHC_ATCTRL_TUNE_STOP   BIT(16)
+#define DWCMSHC_ATCTRL_PRE_DELAY   (0x2U << 17U)
+#define DWCMSHC_ATCTRL_POST_DELAY  (0x3U << 19U)
 
 /* DWC MSHC ADMA2 descriptors must not cross a 128 MiB address boundary. */
 #define DWCMSHC_ADMA2_BOUNDARY (128U * 1024U * 1024U)
@@ -46,12 +64,8 @@ struct sdhc_dwcmshc_ops {
 	 * enable the internal and card clocks.
 	 */
 	int (*set_clock)(const struct device *dev, uint32_t clock_hz);
-	/* Optional post-IO callback invoked after standard host controls are updated. */
-	int (*set_ios_post)(const struct device *dev, const struct sdhc_io *ios);
 	/* Optional platform-specific card detection override (e.g. GPIO CD). */
 	int (*get_card_present)(const struct device *dev);
-	/* Optional platform-specific register dump used after request failures. */
-	void (*dump_regs)(const struct device *dev, const char *reason);
 };
 
 struct sdhc_dwcmshc_host_config {
@@ -65,7 +79,7 @@ struct sdhc_dwcmshc_host_config {
 
 struct sdhc_dwcmshc_host {
 	struct sdhc_standard_host_common_data standard;
-	void *platform_data;
+	uint32_t vendor_area1;
 #ifdef CONFIG_SDHC_DWCMSHC_ADMA2
 	struct sdhc_standard_adma2_desc32 adma_desc[DWCMSHC_ADMA2_NUM_DESC]
 		__aligned(DWCMSHC_ADMA2_DESC_ALIGN);
@@ -84,6 +98,7 @@ sdhc_dwcmshc_get_config(const struct device *dev)
 	return (const struct sdhc_dwcmshc_host_config *)dev->config;
 }
 
+uint32_t sdhc_dwcmshc_vendor_area1(const struct device *dev);
 int sdhc_dwcmshc_init(const struct device *dev);
 void sdhc_dwcmshc_isr(const struct device *dev);
 int sdhc_dwcmshc_reset(const struct device *dev);

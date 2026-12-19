@@ -19,36 +19,25 @@
 
 LOG_MODULE_REGISTER(sdhc_dwcmshc_rockchip, CONFIG_SDHC_LOG_LEVEL);
 
-#define DWCMSHC_P_VENDOR_AREA1    0xe8U
-#define DWCMSHC_AREA1_MASK        GENMASK(11, 0)
-#define DWCMSHC_AREA1_DEFAULT     0x500U
-#define DWCMSHC_HOST_CTRL3        0x8U
-#define DWCMSHC_EMMC_CONTROL      0x2cU
-#define DWCMSHC_CARD_IS_EMMC      BIT(0)
-#define DWCMSHC_ENHANCED_STROBE   BIT(8)
-#define DWCMSHC_EMMC_ATCTRL       0x40U
-#define DWCMSHC_ATCTRL_TUNE_STOP  BIT(16)
-#define DWCMSHC_ATCTRL_PRE_DELAY  (0x2U << 17U)
-#define DWCMSHC_ATCTRL_POST_DELAY (0x3U << 19U)
-
-#define DWCMSHC_EMMC_DLL_CTRL          0x800U
-#define DWCMSHC_EMMC_DLL_RXCLK         0x804U
-#define DWCMSHC_EMMC_DLL_TXCLK         0x808U
-#define DWCMSHC_EMMC_DLL_STRBIN        0x80cU
-#define DWCMSHC_EMMC_DLL_CMDOUT        0x810U
-#define DWCMSHC_EMMC_MISC_CON          0x81cU
-#define DWCMSHC_EMMC_DLL_STATUS0       0x840U
-#define DWCMSHC_EMMC_DLL_START         BIT(0)
-#define DWCMSHC_EMMC_DLL_CTRL_RESET    BIT(1)
-#define DWCMSHC_EMMC_DLL_START_POINT   16U
-#define DWCMSHC_EMMC_DLL_START_DEFAULT 5U
-#define DWCMSHC_EMMC_DLL_INC_VALUE     2U
-#define DWCMSHC_EMMC_DLL_INC           8U
-#define DWCMSHC_EMMC_DLL_BYPASS        BIT(24)
-#define DWCMSHC_EMMC_DLL_DLYENA        BIT(27)
-#define DWCMSHC_EMMC_DLL_LOCKED        BIT(8)
-#define DWCMSHC_EMMC_DLL_TIMEOUT       BIT(9)
-#define DWCMSHC_MISC_INTCLK_EN         BIT(1)
+/* Rockchip-specific DLL and wrapper registers. */
+#define ROCKCHIP_EMMC_DLL_CTRL          0x800U
+#define ROCKCHIP_EMMC_DLL_RXCLK         0x804U
+#define ROCKCHIP_EMMC_DLL_TXCLK         0x808U
+#define ROCKCHIP_EMMC_DLL_STRBIN        0x80cU
+#define ROCKCHIP_EMMC_DLL_CMDOUT        0x810U
+#define ROCKCHIP_EMMC_MISC_CON          0x81cU
+#define ROCKCHIP_EMMC_DLL_STATUS0       0x840U
+#define ROCKCHIP_EMMC_DLL_START         BIT(0)
+#define ROCKCHIP_EMMC_DLL_CTRL_RESET    BIT(1)
+#define ROCKCHIP_EMMC_DLL_START_POINT   16U
+#define ROCKCHIP_EMMC_DLL_START_DEFAULT 5U
+#define ROCKCHIP_EMMC_DLL_INC_VALUE     2U
+#define ROCKCHIP_EMMC_DLL_INC           8U
+#define ROCKCHIP_EMMC_DLL_BYPASS        BIT(24)
+#define ROCKCHIP_EMMC_DLL_DLYENA        BIT(27)
+#define ROCKCHIP_EMMC_DLL_LOCKED        BIT(8)
+#define ROCKCHIP_EMMC_DLL_TIMEOUT       BIT(9)
+#define ROCKCHIP_MISC_INTCLK_EN         BIT(1)
 
 #define ROCKCHIP_CLOCK_INHIBIT_TIMEOUT_MS 20U
 #define ROCKCHIP_DLL_LOCK_TIMEOUT_US      500U
@@ -67,7 +56,7 @@ LOG_MODULE_REGISTER(sdhc_dwcmshc_rockchip, CONFIG_SDHC_LOG_LEVEL);
 #define DLL_CMDOUT_BOTH_CLK_EDGE    BIT(30)
 
 #define DLL_LOCK_WO_TMOUT(x)                                                                       \
-	((((x) & DWCMSHC_EMMC_DLL_LOCKED) != 0U) && (((x) & DWCMSHC_EMMC_DLL_TIMEOUT) == 0U))
+	((((x) & ROCKCHIP_EMMC_DLL_LOCKED) != 0U) && (((x) & ROCKCHIP_EMMC_DLL_TIMEOUT) == 0U))
 
 #define RK_DLL_CMD_OUT       BIT(1)
 #define RK_RXCLK_NO_INVERTER BIT(2)
@@ -113,63 +102,9 @@ struct rockchip_dwcmshc_config {
 	const struct rockchip_dwcmshc_variant *variant;
 };
 
-struct rockchip_dwcmshc_data {
-	uint32_t vendor_area1;
-};
-
 static const struct rockchip_dwcmshc_config *rockchip_dwcmshc_get_config(const struct device *dev)
 {
 	return sdhc_dwcmshc_get_config(dev)->platform_config;
-}
-
-static struct rockchip_dwcmshc_data *rockchip_dwcmshc_get_data(const struct device *dev)
-{
-	return sdhc_dwcmshc_get_host(dev)->platform_data;
-}
-
-static uint32_t rockchip_dwcmshc_vendor_area1(const struct device *dev)
-{
-	struct rockchip_dwcmshc_data *data = rockchip_dwcmshc_get_data(dev);
-
-	if (data->vendor_area1 == 0U) {
-		data->vendor_area1 =
-			sdhc_standard_read16(dev, DWCMSHC_P_VENDOR_AREA1) & DWCMSHC_AREA1_MASK;
-		if (data->vendor_area1 == 0U) {
-			data->vendor_area1 = DWCMSHC_AREA1_DEFAULT;
-		}
-	}
-
-	return data->vendor_area1;
-}
-
-static void rockchip_dwcmshc_dump_regs(const struct device *dev, const char *reason)
-{
-	mm_reg_t base = SDHC_STANDARD_DEV_MMIO_GET(dev);
-	uint32_t vendor = rockchip_dwcmshc_vendor_area1(dev);
-
-	LOG_ERR("RK3588 diagnostic dump (%s): base=%p vendor_area1=0x%03x", reason,
-		(void *)(uintptr_t)base, vendor);
-	LOG_ERR("RK3588 SDHCI: present=0x%08x clk=0x%04x hc=0x%02x hc2=0x%04x "
-		"vendor_ptr=0x%04x",
-		sdhc_standard_read32(dev, SDHC_REG_PRESENT_STATE),
-		sdhc_standard_read16(dev, SDHC_REG_CLOCK_CTRL),
-		sdhc_standard_read8(dev, SDHC_REG_HOST_CTRL1),
-		sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2),
-		sdhc_standard_read16(dev, DWCMSHC_P_VENDOR_AREA1));
-	LOG_ERR("RK3588 vendor: host_ctrl3=0x%08x emmc_ctrl=0x%08x atctrl=0x%08x",
-		sdhc_standard_read32(dev, vendor + DWCMSHC_HOST_CTRL3),
-		sdhc_standard_read32(dev, vendor + DWCMSHC_EMMC_CONTROL),
-		sdhc_standard_read32(dev, vendor + DWCMSHC_EMMC_ATCTRL));
-	LOG_ERR("RK3588 DLL: ctrl=0x%08x rx=0x%08x tx=0x%08x strbin=0x%08x "
-		"cmdout=0x%08x status0=0x%08x",
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_CTRL),
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_RXCLK),
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_TXCLK),
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_STRBIN),
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_CMDOUT),
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_STATUS0));
-	LOG_ERR("RK3588 MISC: emmc_misc_con=0x%08x",
-		sdhc_standard_read32(dev, DWCMSHC_EMMC_MISC_CON));
 }
 
 static int rockchip_dwcmshc_set_sdhci_clock(const struct device *dev, uint32_t clock_hz,
@@ -230,7 +165,7 @@ static int rockchip_dwcmshc_set_sdhci_clock(const struct device *dev, uint32_t c
 
 static bool rockchip_dwcmshc_dll_locked(const struct device *dev, uint32_t *status)
 {
-	*status = sdhc_standard_read32(dev, DWCMSHC_EMMC_DLL_STATUS0);
+	*status = sdhc_standard_read32(dev, ROCKCHIP_EMMC_DLL_STATUS0);
 
 	return DLL_LOCK_WO_TMOUT(*status);
 }
@@ -262,21 +197,21 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		uint32_t txclk_tapnum;
 
 		/* Reset DLL. */
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL, DWCMSHC_EMMC_DLL_CTRL_RESET);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CTRL, ROCKCHIP_EMMC_DLL_CTRL_RESET);
 		k_busy_wait(1U);
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL, 0U);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CTRL, 0U);
 
 		extra = DWCMSHC_ATCTRL_TUNE_STOP | DWCMSHC_ATCTRL_PRE_DELAY |
 			DWCMSHC_ATCTRL_POST_DELAY;
 		sdhc_standard_write32(dev,
-				      rockchip_dwcmshc_vendor_area1(dev) + DWCMSHC_EMMC_ATCTRL,
+				      sdhc_dwcmshc_vendor_area1(dev) + DWCMSHC_EMMC_ATCTRL,
 				      extra);
 
 		/* Initialize DLL settings. */
-		extra = (DWCMSHC_EMMC_DLL_START_DEFAULT << DWCMSHC_EMMC_DLL_START_POINT) |
-			(DWCMSHC_EMMC_DLL_INC_VALUE << DWCMSHC_EMMC_DLL_INC) |
-			DWCMSHC_EMMC_DLL_START;
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL, extra);
+		extra = (ROCKCHIP_EMMC_DLL_START_DEFAULT << ROCKCHIP_EMMC_DLL_START_POINT) |
+			(ROCKCHIP_EMMC_DLL_INC_VALUE << ROCKCHIP_EMMC_DLL_INC) |
+			ROCKCHIP_EMMC_DLL_START;
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CTRL, extra);
 
 		if (!WAIT_FOR(rockchip_dwcmshc_dll_locked(dev, &dll_status),
 			      ROCKCHIP_DLL_LOCK_TIMEOUT_US, k_busy_wait(1U))) {
@@ -285,14 +220,14 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		}
 
 		dll_lock_value = ((dll_status & 0xffU) * 2U) & 0xffU;
-		extra = DWCMSHC_EMMC_DLL_DLYENA | DLL_RXCLK_ORI_GATE;
+		extra = ROCKCHIP_EMMC_DLL_DLYENA | DLL_RXCLK_ORI_GATE;
 		if ((taps->flags & RK_RXCLK_NO_INVERTER) != 0U) {
 			extra |= DLL_TXCLK_NO_INVERTER;
 		}
 		if ((taps->flags & RK_TAP_VALUE_SEL) != 0U) {
 			extra |= DLL_TAP_VALUE_SEL | (dll_lock_value << DLL_TAP_VALUE_OFFSET);
 		}
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_RXCLK, extra);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_RXCLK, extra);
 
 		txclk_tapnum = taps->hs200_tx_tap;
 		if (((taps->flags & RK_DLL_CMD_OUT) != 0U) &&
@@ -300,28 +235,28 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 			txclk_tapnum = taps->hs400_tx_tap;
 
 			extra = DLL_CMDOUT_SRC_CLK_NEG | DLL_CMDOUT_BOTH_CLK_EDGE |
-				DWCMSHC_EMMC_DLL_DLYENA | taps->hs400_cmd_tap |
+				ROCKCHIP_EMMC_DLL_DLYENA | taps->hs400_cmd_tap |
 				DLL_CMDOUT_TAPNUM_FROM_SW;
 			if ((taps->flags & RK_TAP_VALUE_SEL) != 0U) {
 				extra |= DLL_TAP_VALUE_SEL |
 					 (dll_lock_value << DLL_TAP_VALUE_OFFSET);
 			}
-			sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CMDOUT, extra);
+			sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CMDOUT, extra);
 		}
 
-		extra = DWCMSHC_EMMC_DLL_DLYENA | DLL_TXCLK_TAPNUM_FROM_SW | DLL_TXCLK_NO_INVERTER |
-			txclk_tapnum;
+		extra = ROCKCHIP_EMMC_DLL_DLYENA | DLL_TXCLK_TAPNUM_FROM_SW |
+			DLL_TXCLK_NO_INVERTER | txclk_tapnum;
 		if ((taps->flags & RK_TAP_VALUE_SEL) != 0U) {
 			extra |= DLL_TAP_VALUE_SEL | (dll_lock_value << DLL_TAP_VALUE_OFFSET);
 		}
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_TXCLK, extra);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_TXCLK, extra);
 
-		extra = DWCMSHC_EMMC_DLL_DLYENA | taps->hs400_strbin_tap |
+		extra = ROCKCHIP_EMMC_DLL_DLYENA | taps->hs400_strbin_tap |
 			DLL_STRBIN_TAPNUM_FROM_SW;
 		if ((taps->flags & RK_TAP_VALUE_SEL) != 0U) {
 			extra |= DLL_TAP_VALUE_SEL | (dll_lock_value << DLL_TAP_VALUE_OFFSET);
 		}
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_STRBIN, extra);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_STRBIN, extra);
 
 		if ((host->standard.io.timing == SDHC_TIMING_HS400) &&
 		    ((taps->flags & RK_DLL_CMD_OUT) != 0U)) {
@@ -341,32 +276,32 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		uint32_t reg;
 
 		/* Disable DLL. */
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL, 0U);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CTRL, 0U);
 
 		/* Disable command conflict checking. */
-		reg = rockchip_dwcmshc_vendor_area1(dev) + DWCMSHC_HOST_CTRL3;
+		reg = sdhc_dwcmshc_vendor_area1(dev) + DWCMSHC_HOST_CTRL3;
 		extra = sdhc_standard_read32(dev, reg);
-		extra &= ~BIT(0);
+		extra &= ~DWCMSHC_CMD_CONFLICT_CHECK;
 		sdhc_standard_write32(dev, reg, extra);
 
 		/* Reset the clock phase when the frequency is lower than 100 MHz. */
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CTRL,
-				      DWCMSHC_EMMC_DLL_BYPASS | DWCMSHC_EMMC_DLL_START);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CTRL,
+				      ROCKCHIP_EMMC_DLL_BYPASS | ROCKCHIP_EMMC_DLL_START);
 		/* Use the non-inverted RX clock for HS52 in DLL bypass mode. */
 		extra = DLL_RXCLK_ORI_GATE;
 		if (host->standard.io.timing == SDHC_TIMING_HS) {
 			extra |= DLL_RXCLK_NO_INVERTER;
 		}
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_RXCLK, extra);
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_TXCLK, 0U);
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_CMDOUT, 0U);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_RXCLK, extra);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_TXCLK, 0U);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_CMDOUT, 0U);
 		/*
 		 * Before switching to HS400 enhanced strobe mode, configure the PHY
 		 * strobe input delay first.
 		 */
-		extra = DWCMSHC_EMMC_DLL_DLYENA | DLL_STRBIN_DELAY_NUM_SEL |
+		extra = ROCKCHIP_EMMC_DLL_DLYENA | DLL_STRBIN_DELAY_NUM_SEL |
 			((uint32_t)taps->ddr50_strbin_delay_num << DLL_STRBIN_DELAY_NUM_OFFSET);
-		sdhc_standard_write32(dev, DWCMSHC_EMMC_DLL_STRBIN, extra);
+		sdhc_standard_write32(dev, ROCKCHIP_EMMC_DLL_STRBIN, extra);
 		LOG_DBG("DLL bypass: clock=%u strbin_delay=%u", actual_clk,
 			taps->ddr50_strbin_delay_num);
 	}
@@ -377,31 +312,6 @@ static int rockchip_dwcmshc_set_clock(const struct device *dev, uint32_t clock_h
 		sdhc_standard_read16(dev, SDHC_REG_CLOCK_CTRL), ret);
 
 	return ret;
-}
-
-static int rockchip_dwcmshc_set_ios_post(const struct device *dev, const struct sdhc_io *ios)
-{
-	uint32_t reg = rockchip_dwcmshc_vendor_area1(dev) + DWCMSHC_EMMC_CONTROL;
-	uint32_t vendor = sdhc_standard_read32(dev, reg);
-	bool enhanced_strobe = (ios->timing == SDHC_TIMING_HS400) && ios->enhanced_strobe;
-
-	if (ios->timing == SDHC_TIMING_HS400) {
-		vendor |= DWCMSHC_CARD_IS_EMMC;
-	}
-
-	if (enhanced_strobe) {
-		vendor |= DWCMSHC_ENHANCED_STROBE;
-	} else {
-		vendor &= ~DWCMSHC_ENHANCED_STROBE;
-	}
-	sdhc_standard_write32(dev, reg, vendor);
-	if (enhanced_strobe) {
-		k_busy_wait(100U);
-	}
-	LOG_DBG("enhanced strobe %s: emmc_ctrl=0x%08x", enhanced_strobe ? "enabled" : "disabled",
-		vendor);
-
-	return 0;
 }
 
 static const char *const rockchip_dwcmshc_clock_names[ROCKCHIP_DWCMSHC_NUM_CLOCKS] = {
@@ -512,20 +422,20 @@ static int rockchip_dwcmshc_hw_reset(const struct device *dev)
 
 static int rockchip_dwcmshc_reset(const struct device *dev, uint8_t mask)
 {
-	uint32_t misc = sdhc_standard_read32(dev, DWCMSHC_EMMC_MISC_CON);
+	uint32_t misc = sdhc_standard_read32(dev, ROCKCHIP_EMMC_MISC_CON);
 	int ret;
 
 	if ((mask & SDHC_REG_SW_RESET_ALL) != 0U) {
 		ret = rockchip_dwcmshc_hw_reset(dev);
 		if (ret != 0) {
-			sdhc_standard_write32(dev, DWCMSHC_EMMC_MISC_CON,
-					      misc | DWCMSHC_MISC_INTCLK_EN);
+			sdhc_standard_write32(dev, ROCKCHIP_EMMC_MISC_CON,
+					      misc | ROCKCHIP_MISC_INTCLK_EN);
 			return ret;
 		}
 	}
 
 	ret = sdhc_standard_sw_reset(dev, mask);
-	sdhc_standard_write32(dev, DWCMSHC_EMMC_MISC_CON, misc | DWCMSHC_MISC_INTCLK_EN);
+	sdhc_standard_write32(dev, ROCKCHIP_EMMC_MISC_CON, misc | ROCKCHIP_MISC_INTCLK_EN);
 
 	return ret;
 }
@@ -562,8 +472,6 @@ static const struct rockchip_dwcmshc_variant rk3588_dwcmshc_variant = {
 		.init = rockchip_dwcmshc_init,
 		.reset = rockchip_dwcmshc_reset,
 		.set_clock = rockchip_dwcmshc_set_clock,
-		.set_ios_post = rockchip_dwcmshc_set_ios_post,
-		.dump_regs = rockchip_dwcmshc_dump_regs,
 	},
 	.taps = {
 		.flags = RK_DLL_CMD_OUT | RK_TAP_VALUE_SEL,
@@ -612,11 +520,7 @@ static DEVICE_API(sdhc, rockchip_dwcmshc_api) = {
 		irq_enable(DT_IRQN(node_id));                                                      \
 	}                                                                                          \
                                                                                                    \
-	static struct rockchip_dwcmshc_data rockchip_dwcmshc_data_##node_id;                       \
-                                                                                                   \
-	static struct sdhc_dwcmshc_host rockchip_dwcmshc_host_##node_id = {                        \
-		.platform_data = &rockchip_dwcmshc_data_##node_id,                                 \
-	};                                                                                         \
+	static struct sdhc_dwcmshc_host rockchip_dwcmshc_host_##node_id;                           \
                                                                                                    \
 	static const struct rockchip_dwcmshc_config rockchip_dwcmshc_platform_config_##node_id = { \
 		.clocks =                                                                          \

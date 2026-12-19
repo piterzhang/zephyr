@@ -49,25 +49,104 @@ static int sdhc_dwcmshc_set_clock(const struct device *dev, uint32_t clock_hz)
 	return ret;
 }
 
-static int sdhc_dwcmshc_set_timing(const struct device *dev, enum sdhc_timing_mode timing)
+uint32_t sdhc_dwcmshc_vendor_area1(const struct device *dev)
 {
-	uint16_t ctrl;
+	struct sdhc_dwcmshc_host *host = sdhc_dwcmshc_get_host(dev);
 
-	if (timing != SDHC_TIMING_HS400) {
+	if (host->vendor_area1 == 0U) {
+		host->vendor_area1 = sdhc_standard_read16(dev, DWCMSHC_P_VENDOR_AREA1) &
+				     DWCMSHC_AREA1_MASK;
+		if (host->vendor_area1 == 0U) {
+			host->vendor_area1 = DWCMSHC_AREA1_DEFAULT;
+		}
+	}
+
+	return host->vendor_area1;
+}
+
+static int sdhc_dwcmshc_set_emmc_timing(const struct device *dev, enum sdhc_timing_mode timing)
+{
+	const struct sdhc_host_props *props = &DEV_DATA(dev)->props;
+	uint16_t mode;
+	uint16_t ctrl2;
+	uint8_t ctrl1;
+
+	switch (timing) {
+	case SDHC_TIMING_LEGACY:
+		mode = DWCMSHC_CTRL_EMMC_LEGACY;
+		break;
+	case SDHC_TIMING_HS:
+		if (props->host_caps.high_spd_support == 0U) {
+			return -ENOTSUP;
+		}
+		mode = DWCMSHC_CTRL_EMMC_HS_SDR;
+		break;
+	case SDHC_TIMING_HS200:
+		if (!props->hs200_support) {
+			return -ENOTSUP;
+		}
+		mode = DWCMSHC_CTRL_EMMC_HS200;
+		break;
+	case SDHC_TIMING_DDR52:
+		if (props->host_caps.ddr50_support == 0U) {
+			return -ENOTSUP;
+		}
+		mode = DWCMSHC_CTRL_EMMC_HS_DDR;
+		break;
+	case SDHC_TIMING_HS400: {
+		uint32_t reg;
+		uint32_t vendor;
+
+		if (!props->hs400_support) {
+			return -ENOTSUP;
+		}
+
+		/* Enable the eMMC data strobe path before selecting HS400. */
+		reg = sdhc_dwcmshc_vendor_area1(dev) + DWCMSHC_EMMC_CONTROL;
+		vendor = sdhc_standard_read32(dev, reg) | DWCMSHC_CARD_IS_EMMC;
+		sdhc_standard_write32(dev, reg, vendor);
+		mode = DWCMSHC_CTRL_EMMC_HS400;
+		break;
+	}
+	default:
 		return sdhc_standard_timing_set(dev, timing);
 	}
 
-	/* HS400 uses a DWC MSHC-specific UHS Mode Select encoding. */
-	ctrl = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
-	ctrl = (ctrl & ~SDHC_REG_HOST_CTRL2_UHS_MASK) | DWCMSHC_CTRL_UHS_HS400;
-	sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, ctrl);
+	ctrl1 = sdhc_standard_read8(dev, SDHC_REG_HOST_CTRL1);
+	if ((timing == SDHC_TIMING_HS) || (timing == SDHC_TIMING_HS400)) {
+		ctrl1 |= SDHC_REG_HOST_CTRL1_HIGH_SPEED;
+	} else {
+		ctrl1 &= ~SDHC_REG_HOST_CTRL1_HIGH_SPEED;
+	}
+
+	ctrl2 = sdhc_standard_read16(dev, SDHC_REG_HOST_CTRL2);
+	ctrl2 = (ctrl2 & ~SDHC_REG_HOST_CTRL2_UHS_MASK) | mode;
+	sdhc_standard_write8(dev, SDHC_REG_HOST_CTRL1, ctrl1);
+	sdhc_standard_write16(dev, SDHC_REG_HOST_CTRL2, ctrl2);
+
+	return 0;
+}
+
+static int sdhc_dwcmshc_set_enhanced_strobe(const struct device *dev, bool enable)
+{
+	uint32_t reg = sdhc_dwcmshc_vendor_area1(dev) + DWCMSHC_EMMC_CONTROL;
+	uint32_t vendor = sdhc_standard_read32(dev, reg);
+
+	if (enable) {
+		vendor |= DWCMSHC_ENHANCED_STROBE;
+	} else {
+		vendor &= ~DWCMSHC_ENHANCED_STROBE;
+	}
+	sdhc_standard_write32(dev, reg, vendor);
+	if (enable) {
+		k_busy_wait(100U);
+	}
 
 	return 0;
 }
 
 int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 {
-	const struct sdhc_dwcmshc_host_config *config = sdhc_dwcmshc_get_config(dev);
 	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
 	struct sdhc_io *io = &data->io;
 	int ret = 0;
@@ -130,7 +209,7 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		}
 		io->clock = 0;
 
-		ret = sdhc_dwcmshc_set_timing(dev, ios->timing);
+		ret = sdhc_dwcmshc_set_emmc_timing(dev, ios->timing);
 		if (ret != 0) {
 			goto out;
 		}
@@ -164,12 +243,9 @@ int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios)
 		data->init_clocks_needed = false;
 	}
 
-	/* Apply SoC-specific settings after the common host controls are programmed. */
-	if ((config->ops != NULL) && (config->ops->set_ios_post != NULL)) {
-		ret = config->ops->set_ios_post(dev, ios);
-		if (ret == 0) {
-			io->enhanced_strobe = ios->enhanced_strobe;
-		}
+	ret = sdhc_dwcmshc_set_enhanced_strobe(dev, ios->enhanced_strobe);
+	if (ret == 0) {
+		io->enhanced_strobe = ios->enhanced_strobe;
 	}
 
 out:
@@ -219,7 +295,6 @@ int sdhc_dwcmshc_init(const struct device *dev)
 {
 	const struct sdhc_dwcmshc_host_config *config = sdhc_dwcmshc_get_config(dev);
 	struct sdhc_dwcmshc_host *data = sdhc_dwcmshc_get_host(dev);
-	struct sdhc_host_props *props = &data->standard.props;
 	int ret;
 
 #ifdef CONFIG_SDHC_DWCMSHC_ADMA2
@@ -248,10 +323,7 @@ int sdhc_dwcmshc_init(const struct device *dev)
 		return ret;
 	}
 
-	/* Enhanced strobe requires platform hooks to configure the vendor strobe path. */
-	if ((config->ops == NULL) || (config->ops->set_ios_post == NULL)) {
-		props->hs400_enhanced_strobe_support = false;
-	}
+	(void)sdhc_dwcmshc_vendor_area1(dev);
 
 	return 0;
 }
