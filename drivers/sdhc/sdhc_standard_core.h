@@ -452,6 +452,14 @@ struct sdhc_standard_host_ops {
 	/** @brief Write a 64-bit register. See @ref sdhc_standard_write64. */
 	void (*write64)(const struct device *dev, uint32_t reg, uint64_t value);
 #endif
+	/**
+	 * @brief Optional platform reset sequence, including the requested software reset.
+	 *
+	 * Use @ref sdhc_standard_sw_reset inside the callback to issue the
+	 * standard part of the reset.
+	 */
+	int (*reset)(const struct device *dev, uint8_t mask);
+
 	/** @brief Optional platform clock transition override. */
 	int (*set_clock)(const struct device *dev, uint32_t clock_hz);
 
@@ -532,13 +540,6 @@ struct sdhc_standard_host_common_data {
 	size_t adma2_table_size;
 	/** @brief Power-of-two boundary in bytes a descriptor must not cross, or zero. */
 	size_t adma2_boundary;
-	/**
-	 * @brief Optional platform reset sequence, including the requested software reset.
-	 *
-	 * Set before @ref sdhc_standard_init. Use @ref sdhc_standard_sw_reset
-	 * inside the callback to issue the standard part of the reset.
-	 */
-	int (*reset)(const struct device *dev, uint8_t mask);
 	/**
 	 * @brief Poll the interrupt status instead of using the interrupt line.
 	 *

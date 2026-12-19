@@ -430,10 +430,10 @@ int sdhc_standard_sw_reset(const struct device *dev, uint8_t mask)
 
 static int sdhc_standard_reset_mask(const struct device *dev, uint8_t mask)
 {
-	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
+	const struct sdhc_standard_host_common_config *cfg = DEV_CFG(dev);
 
-	if (data->reset != NULL) {
-		return data->reset(dev, mask);
+	if ((cfg->ops != NULL) && (cfg->ops->reset != NULL)) {
+		return cfg->ops->reset(dev, mask);
 	}
 
 	return sdhc_standard_sw_reset(dev, mask);

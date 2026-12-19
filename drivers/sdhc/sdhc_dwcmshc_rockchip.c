@@ -90,8 +90,8 @@ struct rockchip_dwcmshc_taps {
 };
 
 struct rockchip_dwcmshc_variant {
-	uint32_t quirks;
-	struct sdhc_dwcmshc_ops ops;
+	int (*init)(const struct device *dev);
+	struct sdhc_standard_host_ops host_ops;
 	struct rockchip_dwcmshc_taps taps;
 };
 
@@ -468,10 +468,12 @@ static int rockchip_dwcmshc_init(const struct device *dev)
 
 /* clang-format off */
 static const struct rockchip_dwcmshc_variant rk3588_dwcmshc_variant = {
-	.ops = {
-		.init = rockchip_dwcmshc_init,
+	.init = rockchip_dwcmshc_init,
+	.host_ops = {
 		.reset = rockchip_dwcmshc_reset,
 		.set_clock = rockchip_dwcmshc_set_clock,
+		.set_timing = sdhc_dwcmshc_set_emmc_timing,
+		.set_enhanced_strobe = sdhc_dwcmshc_set_enhanced_strobe,
 	},
 	.taps = {
 		.flags = RK_DLL_CMD_OUT | RK_TAP_VALUE_SEL,
@@ -485,12 +487,12 @@ static const struct rockchip_dwcmshc_variant rk3588_dwcmshc_variant = {
 /* clang-format on */
 
 static DEVICE_API(sdhc, rockchip_dwcmshc_api) = {
-	.reset = sdhc_dwcmshc_reset,
-	.request = sdhc_dwcmshc_request,
-	.set_io = sdhc_dwcmshc_set_io,
-	.get_card_present = sdhc_dwcmshc_get_card_present,
-	.execute_tuning = sdhc_dwcmshc_execute_tuning,
-	.card_busy = sdhc_dwcmshc_card_busy,
+	.reset = sdhc_standard_reset,
+	.request = sdhc_standard_request,
+	.set_io = sdhc_standard_set_io,
+	.get_card_present = sdhc_standard_get_card_present,
+	.execute_tuning = sdhc_standard_execute_tuning,
+	.card_busy = sdhc_standard_card_busy,
 	.get_host_props = sdhc_dwcmshc_get_host_props,
 };
 
@@ -515,7 +517,7 @@ static DEVICE_API(sdhc, rockchip_dwcmshc_api) = {
 	static void rockchip_dwcmshc_irq_config_##node_id(const struct device *dev)                \
 	{                                                                                          \
 		ARG_UNUSED(dev);                                                                   \
-		IRQ_CONNECT(DT_IRQN(node_id), DT_IRQ(node_id, priority), sdhc_dwcmshc_isr,         \
+		IRQ_CONNECT(DT_IRQN(node_id), DT_IRQ(node_id, priority), sdhc_standard_isr,        \
 			    DEVICE_DT_GET(node_id), DT_IRQ(node_id, flags));                       \
 		irq_enable(DT_IRQN(node_id));                                                      \
 	}                                                                                          \
@@ -544,10 +546,10 @@ static DEVICE_API(sdhc, rockchip_dwcmshc_api) = {
 	};                                                                                         \
                                                                                                    \
 	static const struct sdhc_dwcmshc_host_config rockchip_dwcmshc_host_config_##node_id = {    \
-		.standard = SDHC_STANDARD_COMMON_CONFIG_DT_INIT(node_id, NULL),                    \
-		.non_removable = DT_PROP(node_id, non_removable),                                  \
-		.ops = &(variant_data).ops,                                                        \
+		.standard = SDHC_STANDARD_COMMON_CONFIG_DT_INIT(node_id,                           \
+								&(variant_data).host_ops),         \
 		.platform_config = &rockchip_dwcmshc_platform_config_##node_id,                    \
+		.platform_init = (variant_data).init,                                              \
 		.irq_config_func = rockchip_dwcmshc_irq_config_##node_id,                          \
 	};                                                                                         \
                                                                                                    \

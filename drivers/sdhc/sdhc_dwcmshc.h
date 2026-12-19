@@ -47,33 +47,11 @@
 #define DWCMSHC_ADMA2_DESC_ALIGN SDHC_STANDARD_ADMA2_ALIGN
 #endif
 
-/* Host-level runtime flags. */
-#define DWCMSHC_HOST_USE_ADMA2   BIT(0)
-#define DWCMSHC_HOST_INIT_CLOCKS BIT(1)
-
-/* Platform deviations from the standard SDHCI capabilities. */
-#define DWCMSHC_QUIRK_BROKEN_ADMA2 BIT(0)
-
-struct sdhc_dwcmshc_ops {
-	int (*init)(const struct device *dev);
-	/* Perform platform reset sequencing and the requested SDHCI software reset. */
-	int (*reset)(const struct device *dev, uint8_t mask);
-	/*
-	 * Perform the complete platform-specific clock transition. When this callback
-	 * is present, the common layer does not program the SDHCI clock divider or
-	 * enable the internal and card clocks.
-	 */
-	int (*set_clock)(const struct device *dev, uint32_t clock_hz);
-	/* Optional platform-specific card detection override (e.g. GPIO CD). */
-	int (*get_card_present)(const struct device *dev);
-};
-
 struct sdhc_dwcmshc_host_config {
 	struct sdhc_standard_host_common_config standard;
-	bool non_removable;
-	const struct sdhc_dwcmshc_ops *ops;
 	const void *platform_config;
-	/* Connect and enable the controller interrupt, which runs sdhc_dwcmshc_isr(). */
+	int (*platform_init)(const struct device *dev);
+	/* Connect and enable the controller interrupt, which runs sdhc_standard_isr(). */
 	void (*irq_config_func)(const struct device *dev);
 };
 
@@ -100,14 +78,9 @@ sdhc_dwcmshc_get_config(const struct device *dev)
 
 uint32_t sdhc_dwcmshc_vendor_area1(const struct device *dev);
 int sdhc_dwcmshc_init(const struct device *dev);
-void sdhc_dwcmshc_isr(const struct device *dev);
-int sdhc_dwcmshc_reset(const struct device *dev);
-int sdhc_dwcmshc_request(const struct device *dev, struct sdhc_command *cmd,
-			 struct sdhc_data *data);
-int sdhc_dwcmshc_set_io(const struct device *dev, struct sdhc_io *ios);
-int sdhc_dwcmshc_get_card_present(const struct device *dev);
-int sdhc_dwcmshc_execute_tuning(const struct device *dev);
-int sdhc_dwcmshc_card_busy(const struct device *dev);
+/* For eMMC hosts only: SDHC_TIMING_HS selects High Speed SDR. */
+int sdhc_dwcmshc_set_emmc_timing(const struct device *dev, enum sdhc_timing_mode timing);
+int sdhc_dwcmshc_set_enhanced_strobe(const struct device *dev, bool enable);
 int sdhc_dwcmshc_get_host_props(const struct device *dev, struct sdhc_host_props *props);
 
 #endif /* ZEPHYR_DRIVERS_SDHC_SDHC_DWCMSHC_H_ */
