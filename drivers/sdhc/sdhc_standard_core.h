@@ -423,17 +423,11 @@ struct sdhc_standard_adma2_desc32 {
  * any entry left NULL causes the core to use its built-in default behavior
  * for that operation.
  *
- * Currently the table only contains I/O accessor hooks, enabled by
- * @kconfig{CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS}.  These allow a host
- * driver to override the default memory-mapped register access, which is
- * useful when:
- * - The host controller uses non-standard register layouts or offsets that
- *   differ from the SD Host Controller Specification.
- * - Register access requires additional side effects (e.g., lock acquisition,
- *   byte-swapping, or indirect addressing through a vendor-specific bridge).
+ * Controller operation hooks are always available; I/O accessor hooks are
+ * enabled by @kconfig{CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS}.
  */
-#ifdef CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS
 struct sdhc_standard_host_ops {
+#ifdef CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS
 	/** @brief Read an 8-bit register. See @ref sdhc_standard_read8. */
 	uint8_t (*read8)(const struct device *dev, uint32_t reg);
 
@@ -457,8 +451,25 @@ struct sdhc_standard_host_ops {
 
 	/** @brief Write a 64-bit register. See @ref sdhc_standard_write64. */
 	void (*write64)(const struct device *dev, uint32_t reg, uint64_t value);
-};
 #endif
+	/** @brief Optional platform clock transition override. */
+	int (*set_clock)(const struct device *dev, uint32_t clock_hz);
+
+	/** @brief Optional platform bus speed timing override. */
+	int (*set_timing)(const struct device *dev, enum sdhc_timing_mode timing);
+
+	/**
+	 * @brief Enable or disable eMMC HS400 enhanced strobe.
+	 *
+	 * Called with the host lock held after applying the other I/O settings,
+	 * even when the requested state is unchanged. Return zero on success
+	 * or a negative errno on failure.
+	 */
+	int (*set_enhanced_strobe)(const struct device *dev, bool enable);
+
+	/** @brief Optional platform card detection override (e.g. GPIO CD). */
+	int (*get_card_present)(const struct device *dev);
+};
 
 /**
  * @brief Compile-time configuration for an SDHC standard host controller.
@@ -470,10 +481,8 @@ struct sdhc_standard_host_common_config {
 	DEVICE_MMIO_NAMED_ROM(sdhc_base);
 	/** @brief Device tree properties. */
 	struct sdhc_common_config common;
-#ifdef CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS
-	/** @brief Optional I/O accessor hook table. */
-	struct sdhc_standard_host_ops *ops;
-#endif
+	/** @brief Optional host hook table. */
+	const struct sdhc_standard_host_ops *ops;
 };
 
 /**
@@ -579,19 +588,14 @@ struct sdhc_standard_host_common_data {
  *
  * @param o Pointer to the @ref sdhc_standard_host_ops instance, or NULL.
  */
-#ifdef CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS
 #define SDHC_STANDARD_COMMON_CONFIG_OPS_INIT(o) .ops = (o),
-#else
-#define SDHC_STANDARD_COMMON_CONFIG_OPS_INIT(o)
-#endif
 
 /**
  * @brief Initializer for @ref sdhc_standard_host_common_config from a DT node.
  *
  * @param node_id DT node identifier.
- * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no I/O
- *          overrides are needed. Ignored when
- *          @kconfig{CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS} is disabled.
+ * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no host
+ *          overrides are needed.
  */
 #define SDHC_STANDARD_COMMON_CONFIG_DT_INIT(node_id, o)                                            \
 	{                                                                                          \
@@ -604,9 +608,8 @@ struct sdhc_standard_host_common_data {
  * @brief Initializer for @ref sdhc_standard_host_common_config from a DT instance.
  *
  * @param n DT instance number.
- * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no I/O
- *          overrides are needed. Ignored when
- *          @kconfig{CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS} is disabled.
+ * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no host
+ *          overrides are needed.
  */
 #define SDHC_STANDARD_COMMON_CONFIG_DT_INST_INIT(n, o)                                             \
 	SDHC_STANDARD_COMMON_CONFIG_DT_INIT(DT_DRV_INST(n), o)
@@ -631,9 +634,8 @@ struct sdhc_standard_host_common_data {
  * block of the DT instance, or starts at an offset into it.
  *
  * @param n DT instance number.
- * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no I/O
- *          overrides are needed. Ignored when
- *          @kconfig{CONFIG_SDHC_STANDARD_CORE_IO_ACCESSORS} is disabled.
+ * @param o Pointer to @ref sdhc_standard_host_ops, or NULL if no host
+ *          overrides are needed.
  * @param _addr Physical address of the standard register set.
  * @param _size Size of the standard register set in bytes.
  */

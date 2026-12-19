@@ -1534,6 +1534,7 @@ int sdhc_standard_reset(const struct device *dev)
 
 int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 {
+	const struct sdhc_standard_host_common_config *cfg = DEV_CFG(dev);
 	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
 	struct sdhc_io *io = &data->io;
 	int ret = 0;
@@ -1543,8 +1544,10 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 		sdhc_timing_mode_str(ios->timing), ios->driver_type,
 		sd_voltage_str(ios->signal_voltage));
 
-	/* The standard controller drives CMD in push-pull mode only, and has no enhanced strobe */
-	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) || ios->enhanced_strobe) {
+	if ((ios->bus_mode == SDHC_BUSMODE_OPENDRAIN) ||
+	    ((ios->timing == SDHC_TIMING_HS400) && !data->props.hs400_support) ||
+	    (ios->enhanced_strobe &&
+	     ((ios->timing != SDHC_TIMING_HS400) || !data->props.hs400_enhanced_strobe_support))) {
 		return -ENOTSUP;
 	}
 
@@ -1596,7 +1599,11 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 		io->clock = 0;
 
 		data->tuned = false;
-		ret = sdhc_standard_timing_set(dev, ios->timing);
+		if ((cfg->ops != NULL) && (cfg->ops->set_timing != NULL)) {
+			ret = cfg->ops->set_timing(dev, ios->timing);
+		} else {
+			ret = sdhc_standard_timing_set(dev, ios->timing);
+		}
 		if (ret != 0) {
 			goto out;
 		}
@@ -1604,8 +1611,13 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 	}
 
 	if ((io->power_mode != SDHC_POWER_OFF) && (ios->clock != io->clock)) {
-		ret = sdhc_standard_clock_set(dev, ios->clock);
+		if ((cfg->ops != NULL) && (cfg->ops->set_clock != NULL)) {
+			ret = cfg->ops->set_clock(dev, ios->clock);
+		} else {
+			ret = sdhc_standard_clock_set(dev, ios->clock);
+		}
 		if (ret != 0) {
+			io->clock = 0;
 			goto out;
 		}
 		io->clock = ios->clock;
@@ -1629,6 +1641,14 @@ int sdhc_standard_set_io(const struct device *dev, struct sdhc_io *ios)
 		data->init_clocks_needed = false;
 	}
 
+	if ((cfg->ops != NULL) && (cfg->ops->set_enhanced_strobe != NULL)) {
+		ret = cfg->ops->set_enhanced_strobe(dev, ios->enhanced_strobe);
+		if (ret != 0) {
+			goto out;
+		}
+	}
+	io->enhanced_strobe = ios->enhanced_strobe;
+
 out:
 	k_mutex_unlock(&data->lock);
 
@@ -1637,6 +1657,16 @@ out:
 
 int sdhc_standard_get_card_present(const struct device *dev)
 {
+	const struct sdhc_standard_host_common_config *cfg = DEV_CFG(dev);
+
+	if (cfg->common.non_removable) {
+		return 1;
+	}
+
+	if ((cfg->ops != NULL) && (cfg->ops->get_card_present != NULL)) {
+		return cfg->ops->get_card_present(dev);
+	}
+
 	return ((sdhc_standard_read32(dev, SDHC_REG_PRESENT_STATE) &
 		 SDHC_REG_PRESENT_STATE_CARD_INSERTED) != 0U)
 		       ? 1
@@ -1822,6 +1852,7 @@ int sdhc_standard_disable_interrupt(const struct device *dev, int sources)
 
 int sdhc_standard_init(const struct device *dev)
 {
+	const struct sdhc_standard_host_common_config *cfg = DEV_CFG(dev);
 	struct sdhc_standard_host_common_data *data = DEV_DATA(dev);
 	const struct sdhc_host_caps *caps = &data->props.host_caps;
 	k_spinlock_key_t key;
@@ -1838,7 +1869,12 @@ int sdhc_standard_init(const struct device *dev)
 	}
 
 	sdhc_standard_capabilities_init(dev);
-	sdhc_common_dt_props_restrict(&data->props, &DEV_CFG(dev)->common);
+	sdhc_common_dt_props_restrict(&data->props, &cfg->common);
+	if ((DEVICE_API_GET(sdhc, dev)->set_io == sdhc_standard_set_io) &&
+	    ((cfg->ops == NULL) || (cfg->ops->set_enhanced_strobe == NULL))) {
+		data->props.hs400_enhanced_strobe_support = false;
+	}
+
 	data->io = (struct sdhc_io){0};
 	data->tuned = false;
 	data->retune_hold = false;
