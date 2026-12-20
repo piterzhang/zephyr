@@ -1659,6 +1659,11 @@ static int udc_dwc3_on_xfer_not_ready_in(const struct device *const dev, const u
 {
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
 
+	/* A late event for a stalled stage must not displace the next SETUP. */
+	if (priv->expected_ctrl_type == UDC_DWC3_CTRL_SETUP) {
+		return 0;
+	}
+
 	/* The stage's TRB is in the controller already: nothing to arm. */
 	if ((evt & UDC_DWC3_DEPEVT_STATUS_TRANSFER_ACTIVE) != 0) {
 		LOG_DBG("CTRL TRB IN already active, waiting completion");
@@ -1687,6 +1692,11 @@ static int udc_dwc3_on_xfer_not_ready_in(const struct device *const dev, const u
 static int udc_dwc3_on_xfer_not_ready_out(const struct device *const dev, const uint32_t evt)
 {
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
+
+	/* A late event for a stalled stage must not displace the next SETUP. */
+	if (priv->expected_ctrl_type == UDC_DWC3_CTRL_SETUP) {
+		return 0;
+	}
 
 	/* The stage's TRB is in the controller already: nothing to arm. */
 	if ((evt & UDC_DWC3_DEPEVT_STATUS_TRANSFER_ACTIVE) != 0) {
