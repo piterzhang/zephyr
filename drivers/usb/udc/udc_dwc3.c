@@ -1389,6 +1389,17 @@ static int udc_dwc3_on_soft_reset(const struct device *const dev)
 		return -EIO;
 	}
 
+	/* Configure and reset the Device Controller */
+	/* TODO confirm that DWC_USB3_EN_LPM_ERRATA == 1 */
+	reg = UDC_DWC3_DCTL_CSFTRST;
+	reg |= FIELD_PREP(UDC_DWC3_DCTL_LPM_NYET_THRES_MASK, 15);
+	sys_write32(reg, base + UDC_DWC3_DCTL);
+	while ((sys_read32(base + UDC_DWC3_DCTL) & UDC_DWC3_DCTL_CSFTRST) != 0) {
+		if (sys_timepoint_expired(timepoint)) {
+			return -ETIMEDOUT;
+		}
+	}
+
 	/* Setup the event buffer address, size and start event reception */
 	memset((void *)cfg->evt_buf, 0, CONFIG_UDC_DWC3_EVENTS_NUM * sizeof(uint32_t));
 
@@ -1405,17 +1416,6 @@ static int udc_dwc3_on_soft_reset(const struct device *const dev)
 
 	/* Make sure the event buffer config propagated before risking generating events */
 	k_sleep(K_USEC(100));
-
-	/* Configure and reset the Device Controller */
-	/* TODO confirm that DWC_USB3_EN_LPM_ERRATA == 1 */
-	reg = UDC_DWC3_DCTL_CSFTRST;
-	reg |= FIELD_PREP(UDC_DWC3_DCTL_LPM_NYET_THRES_MASK, 15);
-	sys_write32(reg, base + UDC_DWC3_DCTL);
-	while ((sys_read32(base + UDC_DWC3_DCTL) & UDC_DWC3_DCTL_CSFTRST) != 0) {
-		if (sys_timepoint_expired(timepoint)) {
-			break;
-		}
-	}
 
 	/* Letting GSBUSCFG0, GTXTHRCFG and GRXTHRCFG unchanged */
 	/* Letting GUID unchanged */
