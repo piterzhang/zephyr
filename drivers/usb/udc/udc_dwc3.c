@@ -2082,43 +2082,39 @@ static int udc_dwc3_ep_dequeue(const struct device *const dev,
 
 	LOG_DBG("Dequeueing all active buffers for endpoitn 0x%02x", ep_cfg->addr);
 
-	ret = udc_dwc3_depcmd_end_xfer(dev, ep_data, UDC_DWC3_DEPCMD_HIPRI_FORCERM);
-	if (ret != 0) {
-		return ret;
+	/* The disable path already stopped the transfer. */
+	if (ep_cfg->stat.enabled) {
+		ret = udc_dwc3_depcmd_end_xfer(dev, ep_data, UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+		if (ret != 0) {
+			return ret;
+		}
+
+		/* Older cores may still be ending the transfer. */
+		k_msleep(1);
 	}
 
-	/* Cancel local FIFO buffers for this endpoint */
 	if (USB_EP_GET_IDX(ep_cfg->addr) > 0) {
-		while (true) {
-			struct net_buf *buf;
+		struct net_buf *buf;
 
-			buf = k_fifo_get(&ep_data->active, K_NO_WAIT);
-			if (buf == NULL) {
-				break;
-			}
-
+		while ((buf = k_fifo_get(&ep_data->active, K_NO_WAIT)) != NULL) {
 			ret = udc_submit_ep_event(dev, buf, -ECANCELED);
 			if (ret != 0) {
-				LOG_ERR("Failed to submit cancelled buffer %p back to the stack",
-					buf);
+				LOG_ERR("Failed to submit cancelled buffer %p: %d", buf, ret);
 				return ret;
 			}
-
-			udc_dwc3_ring_reset(ep_data);
 		}
+
+		udc_dwc3_ring_reset(ep_data);
 	}
 
-	/* Cancel UDC common FIFO buffers for this endpoint */
 	udc_ep_cancel_queued(dev, ep_cfg);
-
 	udc_ep_set_busy(ep_cfg, false);
 
-	/* A core prior to 3.10a may still be ending the old transfer for up to a millisecond */
-	k_msleep(1);
-	ret = udc_dwc3_trb_nonctrl_init(dev, ep_data);
-	k_work_submit_to_queue(udc_get_work_q(), &ep_data->work);
+	if (!ep_cfg->stat.enabled || USB_EP_GET_IDX(ep_cfg->addr) == 0) {
+		return 0;
+	}
 
-	return ret;
+	return udc_dwc3_trb_nonctrl_init(dev, ep_data);
 }
 
 static int udc_dwc3_ep_resume(const struct device *const dev,
@@ -2244,9 +2240,12 @@ static int udc_dwc3_ep_disable(const struct device *const dev, struct udc_ep_con
 		return ret;
 	}
 
-	udc_ep_set_busy(ep_cfg, false);
+	/* Wait for older cores before inspecting or reusing the ring. */
+	if (USB_EP_GET_IDX(ep_cfg->addr) > 0) {
+		k_msleep(1);
+	}
 
-	/* Cancel all local buffers, to be resubmitted by the stack and USB classes */
+	/* Return completed buffers here. Dequeue will drain those still owned. */
 	while (udc_dwc3_pop_trb(ep_data, &buf, &trb) == 0) {
 		ret = udc_submit_ep_event(dev, buf, -ECANCELED);
 		if (ret != 0) {
@@ -2255,6 +2254,9 @@ static int udc_dwc3_ep_disable(const struct device *const dev, struct udc_ep_con
 		}
 	}
 
+	/* An empty common queue does not imply an empty driver queue. */
+	udc_ep_set_busy(ep_cfg, USB_EP_GET_IDX(ep_cfg->addr) > 0 &&
+				!k_fifo_is_empty(&ep_data->active));
 	memset(ep_data->trb_buf, 0, sizeof(*ep_data->trb_buf) * (CONFIG_UDC_DWC3_TRB_NUM - 1));
 	dwc3_cache_flush_trb_buf(ep_data);
 	udc_dwc3_ring_reset(ep_data);
