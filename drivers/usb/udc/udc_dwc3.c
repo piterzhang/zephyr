@@ -1802,7 +1802,7 @@ static int udc_dwc3_on_xfer_done_nonctrl(const struct device *const dev, const u
 			ep_data->cfg.addr, (void *)buf->data);
 
 		udc_dwc3_on_xfer_done(&trb);
-		udc_ep_set_busy(&ep_data->cfg, false);
+		udc_ep_set_busy(&ep_data->cfg, ep_data->full || ep_data->head != ep_data->tail);
 
 		ret = udc_submit_ep_event(dev, buf, 0);
 		if (ret != 0) {
