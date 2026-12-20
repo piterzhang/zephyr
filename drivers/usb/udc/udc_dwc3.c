@@ -1996,7 +1996,7 @@ static void udc_dwc3_event_worker(struct k_work *work)
 
 	udc_lock_internal(dev, K_FOREVER);
 
-	while (sys_read32(base + UDC_DWC3_GEVNTCOUNT(0)) > 0) {
+	while ((sys_read32(base + UDC_DWC3_GEVNTCOUNT(0)) & GENMASK(15, 2)) != 0U) {
 		if (IS_ENABLED(CONFIG_DCACHE)) {
 			sys_cache_data_invd_range(
 				(void *)&cfg->evt_buf[priv->evt_next], sizeof(uint32_t));
@@ -2007,6 +2007,11 @@ static void udc_dwc3_event_worker(struct k_work *work)
 		/* Move to next event entry for both hardware and software */
 		sys_write32(sizeof(uint32_t), base + UDC_DWC3_GEVNTCOUNT(0));
 		priv->evt_next = (priv->evt_next + 1) % CONFIG_UDC_DWC3_EVENTS_NUM;
+	}
+
+	/* With interrupt moderation, the high busy bit is not a byte count. */
+	if ((sys_read32(base + UDC_DWC3_GEVNTCOUNT(0)) & BIT(31)) != 0U) {
+		sys_write32(BIT(31), base + UDC_DWC3_GEVNTCOUNT(0));
 	}
 
 	/* Allow further interrupts */
