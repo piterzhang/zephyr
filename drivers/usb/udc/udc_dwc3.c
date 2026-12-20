@@ -1662,7 +1662,7 @@ static int udc_dwc3_on_xfer_not_ready_in(const struct device *const dev, const u
 	/* The stage's TRB is in the controller already: nothing to arm. */
 	if ((evt & UDC_DWC3_DEPEVT_STATUS_TRANSFER_ACTIVE) != 0) {
 		LOG_DBG("CTRL TRB IN already active, waiting completion");
-		return -EBUSY;
+		return 0;
 	}
 
 	switch (evt & UDC_DWC3_DEPEVT_STATUS_CONTROL_MASK) {
@@ -1691,7 +1691,7 @@ static int udc_dwc3_on_xfer_not_ready_out(const struct device *const dev, const 
 	/* The stage's TRB is in the controller already: nothing to arm. */
 	if ((evt & UDC_DWC3_DEPEVT_STATUS_TRANSFER_ACTIVE) != 0) {
 		LOG_DBG("CTRL TRB OUT already active, waiting completion");
-		return -EBUSY;
+		return 0;
 	}
 
 	switch (evt & UDC_DWC3_DEPEVT_STATUS_CONTROL_MASK) {
