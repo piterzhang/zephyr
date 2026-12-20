@@ -55,8 +55,8 @@ config UDC_WORKQUEUE
 config UDC_WORKQUEUE_STACK_SIZE
 	int "UDC workqueue stack size"
 	depends on UDC_WORKQUEUE
+	default 2048 if ARM64 && UDC_DWC3
 	default 512
-	default 1024 if UDC_DWC3
 
 config UDC_WORKQUEUE_PRIORITY
 	int "UDC workqueue priority"
