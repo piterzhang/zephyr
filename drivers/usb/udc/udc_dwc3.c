@@ -2401,7 +2401,6 @@ static int udc_dwc3_disable(const struct device *const dev)
 
 static int udc_dwc3_init(const struct device *const dev)
 {
-	const struct udc_dwc3_config *const cfg = dev->config;
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	uint32_t reg;
 	int ret;
@@ -2409,6 +2408,8 @@ static int udc_dwc3_init(const struct device *const dev)
 	LOG_DBG("Initializing the DWC3 core");
 
 #if DT_ANY_COMPAT_HAS_PROP_STATUS_OKAY(snps_dwc3, clocks)
+	const struct udc_dwc3_config *const cfg = dev->config;
+
 	if (cfg->clock_dev != NULL) {
 		ret = clock_control_on(cfg->clock_dev, cfg->clock_id);
 		if (ret != 0) {

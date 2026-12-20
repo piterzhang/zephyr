@@ -167,15 +167,11 @@ static int udc_dwc3_rk3588_init(const struct device *const dev)
 {
 	mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	uint32_t reg;
-	int ret;
 
 	/* Apply snps,del_phy_power_chg_quirk */
 	reg = sys_read32(base + UDC_DWC3_GUSB3PIPECTL);
 	reg |= UDC_DWC3_GUSB3PIPECTL_DELAYP0TOP1P2P3;
-	ret = sys_write32(reg, base + UDC_DWC3_GUSB3PIPECTL);
-	if (ret != 0) {
-		return ret;
-	}
+	sys_write32(reg, base + UDC_DWC3_GUSB3PIPECTL);
 	LOG_DBG("GUSB3PIPECTL = 0x%08x (del_phy_power_chg_quirk)", reg);
 
 	/* Apply USB2 PHY quirks: dis_enblslpm, dis-u2-freeclk-exists, utmi_wide */
@@ -184,10 +180,7 @@ static int udc_dwc3_rk3588_init(const struct device *const dev)
 	reg &= ~UDC_DWC3_GUSB2PHYCFG_ENBLSLPM;
 	reg &= ~UDC_DWC3_GUSB2PHYCFG_U2_FREECLK_EXISTS;
 	reg |= UDC_DWC3_GUSB2PHYCFG_PHYIF;
-	ret = sys_write32(reg, base + UDC_DWC3_GUSB2PHYCFG);
-	if (ret != 0) {
-		return ret;
-	}
+	sys_write32(reg, base + UDC_DWC3_GUSB2PHYCFG);
 	LOG_DBG("GUSB2PHYCFG = 0x%08x (vendor quirks applied)", reg);
 
 	return 0;
