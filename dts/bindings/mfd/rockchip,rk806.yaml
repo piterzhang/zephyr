@@ -22,6 +22,14 @@ description: |
 
 compatible: "rockchip,rk806"
 
-include: spi-device.yaml
+include: [spi-device.yaml, pinctrl-device.yaml]
 
 bus: rk806
+
+properties:
+  int-gpios:
+    type: phandle-array
+    description: |
+      PMIC interrupt output. Required when using the power key.
+      The GPIO flags describe the active level programmed into the PMIC.
+      The controller must support interrupts on the active edge.
