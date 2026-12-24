@@ -8,3 +8,7 @@ config MFD_RK806
 	depends on SPI
 	help
 	  Register access core for an RK806 PMIC connected over SPI.
+
+config MFD_RK806_IRQ
+	bool
+	depends on MFD_RK806 && GPIO && MULTITHREADING
