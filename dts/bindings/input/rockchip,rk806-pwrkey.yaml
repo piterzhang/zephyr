@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Rockchip RK806 power button. The parent PMIC supplies int-gpios.
+  Both press and release are reported as INPUT_KEY_POWER events.
+
+compatible: "rockchip,rk806-pwrkey"
+
+on-bus: rk806
+
+include: base.yaml
