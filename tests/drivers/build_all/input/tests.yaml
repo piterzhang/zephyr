@@ -5,6 +5,9 @@ common:
   build_only: true
 tests:
   drivers.input.default:
+    extra_configs:
+      - CONFIG_SPI=y
+      - CONFIG_MFD=y
     platform_allow:
       - native_sim
 
