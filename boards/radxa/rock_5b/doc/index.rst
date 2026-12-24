@@ -49,6 +49,19 @@ must enable :kconfig:option:`CONFIG_CLOCK_CONTROL`, :kconfig:option:`CONFIG_SPI`
 :kconfig:option:`CONFIG_MFD` and :kconfig:option:`CONFIG_REGULATOR`.
 Coordinate voltage changes with the SD host controller.
 
+Power button
+============
+
+The RK806 signals power button events through its active-low interrupt
+output on GPIO0_A7. Enable :kconfig:option:`CONFIG_CLOCK_CONTROL`,
+:kconfig:option:`CONFIG_SPI`, :kconfig:option:`CONFIG_MFD`,
+:kconfig:option:`CONFIG_GPIO`, :kconfig:option:`CONFIG_MULTITHREADING`
+and :kconfig:option:`CONFIG_INPUT` to use the power button.
+
+Register an input callback for the ``power_key`` node to receive
+``INPUT_KEY_POWER`` events. A value of 1 indicates a press and 0 indicates
+a release. Applications decide how to respond to these events.
+
 Serial Port
 ===========
 

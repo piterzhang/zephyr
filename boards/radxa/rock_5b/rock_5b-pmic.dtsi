@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
 &spi2 {
 	pinctrl-0 = <&spi2m2_pins &spi2m2_cs0>;
 	pinctrl-names = "default";
@@ -12,6 +14,9 @@
 		compatible = "rockchip,rk806";
 		reg = <0>;
 		spi-max-frequency = <1000000>;
+		int-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&pmic_int_l>;
+		pinctrl-names = "default";
 
 		regulators {
 			compatible = "rockchip,rk806-regulator";
@@ -22,6 +27,10 @@
 				regulator-max-microvolt = <3300000>;
 				regulator-always-on;
 			};
+		};
+
+		power_key: power-key {
+			compatible = "rockchip,rk806-pwrkey";
 		};
 	};
 };
