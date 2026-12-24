@@ -346,7 +346,8 @@
 			cs-gpios = <&test_gpio 0 0>,
 				   <&test_gpio 1 0>,
 				   <&test_gpio 2 0>,
-				   <&test_gpio 3 0>;
+				   <&test_gpio 3 0>,
+				   <&test_gpio 4 0>;
 			status = "okay";
 
 			xpt2046@0 {
@@ -399,6 +400,17 @@
 				res-cpi = <800>;
 				zephyr,axis-x = <0>;
 				zephyr,axis-y = <1>;
+			};
+
+			pmic@4 {
+				compatible = "rockchip,rk806";
+				reg = <4>;
+				spi-max-frequency = <1000000>;
+				int-gpios = <&test_gpio 5 GPIO_ACTIVE_LOW>;
+
+				power-key {
+					compatible = "rockchip,rk806-pwrkey";
+				};
 			};
 		};
 

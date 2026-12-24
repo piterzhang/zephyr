@@ -1,12 +1,24 @@
 # SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+common:
+  platform_allow:
+    - native_sim
+  tags:
+    - drivers
+    - input
+    - mfd
+    - regulator
+    - spi
+
 tests:
-  drivers.mfd.rk806:
-    platform_allow:
-      - native_sim
-    tags:
-      - drivers
-      - mfd
-      - regulator
-      - spi
+  drivers.mfd.rk806: {}
+  drivers.mfd.rk806.no_sync:
+    extra_configs:
+      - CONFIG_INPUT_SYNC=n
+  drivers.mfd.rk806.small_queue:
+    extra_configs:
+      - CONFIG_INPUT_QUEUE_MAX_MSGS=1
+  drivers.mfd.rk806.synchronous:
+    extra_configs:
+      - CONFIG_INPUT_MODE_SYNCHRONOUS=y
