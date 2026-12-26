@@ -13,6 +13,20 @@
 		reg = <0>;
 		spi-max-frequency = <1000000>;
 
+		/* Preserve the firmware's power settings until a state is requested. */
+		rk806_pinctrl: pinctrl {
+			compatible = "rockchip,rk806-pinctrl";
+		};
+
+		/* PMIC_SLEEP1, DDR VSEL and GPU VSEL are wired to the SoC. */
+		rk806_gpio: gpio {
+			compatible = "rockchip,rk806-gpio";
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <3>;
+			gpio-reserved-ranges = <0 3>;
+		};
+
 		regulators {
 			compatible = "rockchip,rk806-regulator";
 

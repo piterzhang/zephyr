@@ -49,6 +49,18 @@ must enable :kconfig:option:`CONFIG_CLOCK_CONTROL`, :kconfig:option:`CONFIG_SPI`
 :kconfig:option:`CONFIG_MFD` and :kconfig:option:`CONFIG_REGULATOR`.
 Coordinate voltage changes with the SD host controller.
 
+The RK806 PWRCTRL pins connect to the SoC on the v1.3 board. PWRCTRL1
+connects to GPIO0_A2 (PMIC_SLEEP1). PWRCTRL2 and PWRCTRL3 connect through
+resistor networks to GPIO0_C3 (DDR VSEL) and GPIO0_C2 (GPU VSEL).
+All three pins are reserved from general-purpose GPIO use.
+
+The board leaves the firmware's mux and polarity settings in place.
+Read them with ``mfd_rk806_pin_get()`` on the ``rk806`` PMIC device, using
+indices 0 through 2. The ``rk806_pinctrl`` node describes optional boot
+settings for the PMIC. Configure SoC pins separately. Check the external
+signal level and rail assignments before changing a function, as an active
+signal can immediately affect system power.
+
 Serial Port
 ===========
 
