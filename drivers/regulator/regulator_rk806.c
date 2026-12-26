@@ -125,7 +125,8 @@ static DEVICE_API(regulator, rk806_api) = {
 	.set_voltage = rk806_set_voltage,
 };
 
-static int rk806_regulator_init(const struct device *dev)
+/* A board may disable all rails while keeping the regulator parent enabled. */
+static int __maybe_unused rk806_regulator_init(const struct device *dev)
 {
 	const struct rk806_regulator_config *cfg = dev->config;
 	uint8_t value;
