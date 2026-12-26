@@ -330,12 +330,15 @@ static int dw_card_clock_off(const struct device *dev)
 
 /*
  * Set the card clock to the highest rate the platform offers that does not
- * exceed freq. The platform selects the clock source, the divider stays at 0.
+ * exceed freq. The platform selects the clock source, the core divides it further if needed.
  */
 static int dw_card_clock_set(const struct device *dev, uint32_t freq)
 {
 	const struct dw_mmc_config *cfg = dev->config;
 	struct dw_mmc_data *data = dev->data;
+	uint32_t input = 0U;
+	uint32_t div;
+	uint32_t actual;
 	int ret;
 
 	if (freq == 0) {
@@ -348,20 +351,32 @@ static int dw_card_clock_set(const struct device *dev, uint32_t freq)
 		return ret;
 	}
 
-	ret = cfg->ops->set_clock(dev, freq);
+	ret = cfg->ops->set_clock(dev, freq, &input);
 	if (ret != 0) {
 		return ret;
 	}
+	if (input == 0U) {
+		return -EIO;
+	}
 
+	div = input > freq ? DIV_ROUND_UP((uint64_t)input, 2ULL * freq) : 0U;
+	if (div > UINT8_MAX) {
+		return -ERANGE;
+	}
+	actual = div ? input / (2U * div) : input;
 	if (cfg->ops->set_phase != NULL) {
-		ret = cfg->ops->set_phase(dev, freq);
+		ret = cfg->ops->set_phase(dev, actual);
 		if (ret != 0) {
 			return ret;
 		}
 	}
 
-	dw_wr(dev, MSHC_CLKDIV, 0);
+	dw_wr(dev, MSHC_CLKDIV, div);
 	dw_wr(dev, MSHC_CLKSRC, 0);
+	ret = dw_update_clock(dev);
+	if (ret != 0) {
+		return ret;
+	}
 	dw_wr(dev, MSHC_CLKENA, CLKENA_ENABLE | CLKENA_LOW_POWER);
 
 	ret = dw_update_clock(dev);
@@ -369,6 +384,7 @@ static int dw_card_clock_set(const struct device *dev, uint32_t freq)
 		return ret;
 	}
 
+	data->actual_clock = actual;
 	data->card_clock_req = freq;
 
 	return 0;

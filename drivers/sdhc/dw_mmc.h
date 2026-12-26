@@ -69,13 +69,12 @@ struct dw_mmc_platform_ops {
 	int (*init)(const struct device *dev);
 
 	/**
-	 * Required. Select and set the card clock source for the highest rate that
-	 * does not exceed @p freq (Hz, not 0). Called with the card clock disabled; the
-	 * core programs the divider and the clock enable afterwards. Returns -EINVAL,
-	 * before changing anything, when no source rate is at or below @p freq and
-	 * within the minimum and maximum of the instance.
+	 * Required. With the card clock gated, select a source for the requested
+	 * card rate @p freq in Hz. Return the actual input to CLKDIV in @p input_hz,
+	 * including any fixed platform division. The core limits the card rate to
+	 * @p freq before calling set_phase().
 	 */
-	int (*set_clock)(const struct device *dev, uint32_t freq);
+	int (*set_clock)(const struct device *dev, uint32_t freq, uint32_t *input_hz);
 
 	/**
 	 * Optional. Set the sample and drive phase for the card clock rate @p freq. Called
@@ -129,6 +128,8 @@ struct dw_mmc_data {
 	struct k_mutex lock;
 	/* Clock requested by the last set_io(), not the rate that was picked. */
 	uint32_t card_clock_req;
+	/* Programmed card rate after CLKDIV. */
+	uint32_t actual_clock;
 	bool dma_fault;
 	bool init_clocks_sent;
 	/* A failed data command could not be recovered: reset before the next command. */
