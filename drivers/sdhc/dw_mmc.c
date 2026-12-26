@@ -61,6 +61,7 @@ LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 #define MSHC_RESP1   0x034
 #define MSHC_RESP2   0x038
 #define MSHC_RESP3   0x03c
+#define MSHC_MINTSTS 0x040
 #define MSHC_RINTSTS 0x044
 #define MSHC_STATUS  0x048
 #define MSHC_FIFOTH  0x04c
@@ -70,12 +71,14 @@ LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 #define MSHC_PLDMND  0x084
 #define MSHC_DBADDR  0x088
 #define MSHC_IDSTS   0x08c
+#define MSHC_IDINTEN 0x090
 
 /* SDMMC_CTRL */
 #define CTRL_CONTROLLER_RESET BIT(0)
 #define CTRL_FIFO_RESET       BIT(1)
 #define CTRL_DMA_RESET        BIT(2)
 #define CTRL_RESET_ALL        (CTRL_CONTROLLER_RESET | CTRL_FIFO_RESET | CTRL_DMA_RESET)
+#define CTRL_INT_ENABLE       BIT(4)
 #define CTRL_DMA_ENABLE       BIT(5)
 #define CTRL_USE_INTERNAL_DMA BIT(25)
 
@@ -473,8 +476,9 @@ static int dw_controller_init(const struct device *dev)
 		return ret;
 	}
 	dw_clear_status(dev, INT_ALL);
-	/* Polled operation: no interrupt sources are enabled. */
+	/* Arm the data interrupt only while a DMA request is waiting. */
 	dw_wr(dev, MSHC_INTMASK, 0);
+	dw_wr(dev, MSHC_IDINTEN, 0);
 	/* Maximum data and response timeouts; software timers decide. */
 	dw_wr(dev, MSHC_TMOUT, 0xffffffffU);
 	dw_wr(dev, MSHC_UHSREG, 0);
@@ -1088,6 +1092,12 @@ static int dw_idmac_start(const struct device *dev, struct sdhc_data *data, bool
 
 	dw_wr(dev, MSHC_DBADDR, desc_phys);
 	ctrl = dw_rd(dev, MSHC_CTRL) | CTRL_DMA_ENABLE | CTRL_USE_INTERNAL_DMA;
+
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+	if (cfg->irq_config != NULL) {
+		ctrl |= CTRL_INT_ENABLE;
+	}
+#endif
 	dw_wr(dev, MSHC_CTRL, ctrl);
 	dw_wr(dev, MSHC_BMOD, BMOD_DMA_ENABLE | BMOD_FIXED_BURST);
 
@@ -1113,6 +1123,42 @@ static int dw_idmac_stop(const struct device *dev, bool failed)
 	}
 	return 0;
 }
+
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+#define DW_DATA_EVENTS (INT_DTO | INT_DATA_ERR | INT_DATA_TMO)
+
+void dw_mmc_isr(const struct device *dev)
+{
+	struct dw_mmc_data *host = dev->data;
+
+	if ((dw_rd(dev, MSHC_MINTSTS) & DW_DATA_EVENTS) != 0U) {
+		/* The request thread owns the latched status and descriptor. */
+		dw_wr(dev, MSHC_INTMASK, 0);
+		k_sem_give(&host->data_ready);
+	}
+}
+
+static void dw_wait_data_irq(const struct device *dev, int64_t end)
+{
+	struct dw_mmc_data *host = dev->data;
+	int64_t remaining = end - k_uptime_ticks();
+
+	if (remaining <= 0) {
+		return;
+	}
+	/* RINTSTS latches events even while masked. Recheck after arming so
+	 * completion between the caller's poll and sleep cannot be lost.
+	 * Bound the sleep to also detect IDMAC-only faults and missed IRQs.
+	 */
+	k_sem_reset(&host->data_ready);
+	dw_wr(dev, MSHC_INTMASK, DW_DATA_EVENTS);
+	if ((dw_rd(dev, MSHC_RINTSTS) & DW_DATA_EVENTS) == 0U) {
+		(void)k_sem_take(&host->data_ready,
+				 K_TICKS(MIN(remaining, k_ms_to_ticks_ceil64(10))));
+	}
+	dw_wr(dev, MSHC_INTMASK, 0);
+}
+#endif
 
 /*
  * The transfer is over when the card side has finished (DTO) and the DMA
@@ -1160,6 +1206,12 @@ static int dw_idmac_wait(const struct device *dev, struct sdhc_data *data, bool 
 			LOG_ERR("DMA transfer timeout, RINTSTS 0x%08x IDSTS 0x%08x", st, ids);
 			return -ETIMEDOUT;
 		}
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+		if (cfg->irq_config != NULL && !dto_seen) {
+			dw_wait_data_irq(dev, end);
+			continue;
+		}
+#endif
 		k_busy_wait(1);
 	}
 
@@ -1352,103 +1404,46 @@ static int dw_abort_transfer(const struct device *dev, uint32_t opcode)
 	return 0;
 }
 
-static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cmd,
-			       struct sdhc_data *data)
+static int dw_validate_data(struct sdhc_data *data)
 {
-	struct dw_mmc_data *drv = dev->data;
-	uint32_t rsp_type = cmd->response_type & SDHC_NATIVE_RESPONSE_MASK;
-	uint32_t flags = (cmd->opcode & CMD_INDEX_MASK) | CMD_USE_HOLD_REG;
-	bool is_write = false;
-	bool auto_stop = false;
-	bool dma_active = false;
-	bool use_dma = false;
-	/* SDMMC_CMD was written, so the card may have seen the command. */
-	bool cmd_sent = false;
-	/* The card did not answer the command: it never started a data transfer. */
-	bool resp_timeout = false;
-	bool send_init = false;
-	bool is_stop = cmd->opcode == SD_STOP_TRANSMISSION;
-	bool pending;
-	uint32_t st;
-	int tmo_ms;
-	int ret;
-
-	if (data != NULL) {
-		data->bytes_xfered = 0;
+	data->bytes_xfered = 0;
 #ifdef CONFIG_SDHC_SCATTER_GATHER_TRANSFER
-		if (data->is_sg_data) {
-			return -ENOTSUP;
-		}
+	if (data->is_sg_data) {
+		return -ENOTSUP;
+	}
 #endif
-		/* 64 bits: blocks * block_size must not wrap before it is checked. */
-		uint64_t bytes = (uint64_t)data->block_size * data->blocks;
+	/* 64 bits: blocks * block_size must not wrap before it is checked. */
+	uint64_t bytes = (uint64_t)data->block_size * data->blocks;
 
-		if (data->data == NULL || bytes == 0U || data->block_size > UINT16_MAX) {
-			return -EINVAL;
-		}
-		/*
-		 * The FIFO moves 32-bit words. A single block of any length (SDIO CMD53
-		 * byte mode) ends with a padded word; blocks that do not end on a word
-		 * boundary are not split across FIFO words here, so refuse them.
-		 */
-		if (data->blocks > 1U && (data->block_size % sizeof(uint32_t)) != 0U) {
-			LOG_ERR("%u blocks of %u bytes: block size must be a multiple of 4",
-				data->blocks, data->block_size);
-			return -ENOTSUP;
-		}
-		/* SDMMC_BYTCNT is 32 bits wide. Refuse before any register is written. */
-		if (bytes > UINT32_MAX) {
-			LOG_ERR("transfer too large for BYTCNT: %u blocks of %u bytes",
-				data->blocks, data->block_size);
-			return -EINVAL;
-		}
-		if (cmd->opcode == SDIO_RW_EXTENDED) {
-			/* SDIO CMD53 carries the direction in its argument. */
-			is_write = (cmd->arg & BIT(SDIO_CMD_ARG_RW_SHIFT)) != 0U;
-		} else {
-			is_write = cmd->opcode == SD_WRITE_SINGLE_BLOCK ||
-				   cmd->opcode == SD_WRITE_MULTIPLE_BLOCK;
-		}
-		/* The SD stack never sends CMD12; the host ends multiple block transfers. */
-		auto_stop = cmd->opcode == SD_READ_MULTIPLE_BLOCK ||
-			    cmd->opcode == SD_WRITE_MULTIPLE_BLOCK;
-		flags |= CMD_DATA_EXPECTED;
-		if (is_write) {
-			flags |= CMD_WRITE;
-		}
-		if (auto_stop) {
-			flags |= CMD_SEND_AUTO_STOP;
-		}
-		use_dma = dw_payload_command(cmd->opcode) && dw_idmac_eligible(dev->config, data);
-	}
-
-	flags |= dw_response_flags(cmd->response_type);
-	if (cmd->opcode == SD_VOL_SWITCH) {
-		if (!dw_uhs_modes(dev) || data != NULL) {
-			return -ENOTSUP;
-		}
-		flags |= CMD_VOLT_SWITCH;
-	} else if (cmd->opcode == SD_STOP_TRANSMISSION) {
-		flags |= CMD_STOP_ABORT;
-	} else {
-		flags |= CMD_WAIT_PRVDATA;
-	}
-
-	tmo_ms = dw_tmo_ms(cmd->timeout_ms, DW_DEFAULT_CMD_TMO_MS);
-
-	if (cmd->opcode == SD_VOL_SWITCH &&
-	    (drv->voltage != SD_VOL_3_3_V || drv->card_clock_req == 0U)) {
+	if (data->data == NULL || bytes == 0U || data->block_size > UINT16_MAX) {
 		return -EINVAL;
 	}
-	if (drv->dma_fault || drv->clock_fault || drv->switch_clock != 0U ||
-	    (drv->needs_tuning && data != NULL && dw_payload_command(cmd->opcode))) {
-		return -EBUSY;
+	/*
+	 * The FIFO moves 32-bit words. A single block of any length (SDIO CMD53
+	 * byte mode) ends with a padded word; blocks that do not end on a word
+	 * boundary are not split across FIFO words here, so refuse them.
+	 */
+	if (data->blocks > 1U && (data->block_size % sizeof(uint32_t)) != 0U) {
+		LOG_ERR("%u blocks of %u bytes: block size must be a multiple of 4", data->blocks,
+			data->block_size);
+		return -ENOTSUP;
 	}
-	if (!drv->init_clocks_sent || cmd->opcode == SD_GO_IDLE_STATE) {
-		/* 80 clocks must precede the first command after power up. */
-		flags |= CMD_SEND_INIT;
-		send_init = true;
+	/* SDMMC_BYTCNT is 32 bits wide. Refuse before any register is written. */
+	if (bytes > UINT32_MAX) {
+		LOG_ERR("transfer too large for BYTCNT: %u blocks of %u bytes", data->blocks,
+			data->block_size);
+		return -EINVAL;
 	}
+
+	return 0;
+}
+
+static int dw_prepare_command(const struct device *dev, const struct sdhc_command *cmd)
+{
+	struct dw_mmc_data *drv = dev->data;
+	bool is_stop = cmd->opcode == SD_STOP_TRANSMISSION;
+	bool pending;
+	int ret;
 
 	/*
 	 * A command still pending blocks every register write, CMD12 included.
@@ -1501,6 +1496,167 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 		}
 	}
 
+	return 0;
+}
+
+static int dw_wait_response(const struct device *dev, struct sdhc_command *cmd, uint32_t flags,
+			    bool *resp_timeout)
+{
+	uint32_t rsp_type = cmd->response_type & SDHC_NATIVE_RESPONSE_MASK;
+	int tmo_ms = dw_tmo_ms(cmd->timeout_ms, DW_DEFAULT_CMD_TMO_MS);
+	uint32_t st;
+	int ret;
+
+	/* A response timeout ends the command without a response. */
+	ret = dw_wait_any(dev, MSHC_RINTSTS,
+			  (cmd->opcode == SD_VOL_SWITCH ? INT_VOLT_SWITCH : INT_CD) | INT_RTO |
+				  INT_HLE,
+			  tmo_ms, &st);
+	if (ret != 0) {
+		LOG_ERR("CMD%u done timeout, RINTSTS 0x%08x STATUS 0x%08x", cmd->opcode,
+			dw_rd(dev, MSHC_RINTSTS), dw_rd(dev, MSHC_STATUS));
+		return ret;
+	}
+
+	if ((st & INT_RTO) != 0U) {
+		if (dw_cmd_timeout_expected(cmd->opcode)) {
+			LOG_DBG("CMD%u response timeout", cmd->opcode);
+		} else {
+			LOG_ERR("CMD%u response timeout", cmd->opcode);
+		}
+		*resp_timeout = true;
+		return -ETIMEDOUT;
+	}
+	if ((st & (INT_HLE | INT_RE)) != 0U ||
+	    ((flags & CMD_CHECK_RESP_CRC) != 0U && (st & INT_RCRC) != 0U)) {
+		if (cmd->opcode == SD_SEND_TUNING_BLOCK) {
+			LOG_DBG("CMD19 response error, RINTSTS 0x%08x", st);
+		} else {
+			LOG_ERR("CMD%u response error, RINTSTS 0x%08x", cmd->opcode, st);
+		}
+		return -EIO;
+	}
+
+	if (flags & CMD_SEND_AUTO_STOP) {
+		/*
+		 * Drop the status of this command, so that an error bit that is
+		 * set later belongs to the automatic stop command.
+		 */
+		dw_clear_status(dev, INT_RTO | INT_RCRC | INT_RE);
+	}
+
+	if (rsp_type != SD_RSP_TYPE_NONE) {
+		cmd->response[0] = dw_rd(dev, MSHC_RESP0);
+		if (rsp_type == SD_RSP_TYPE_R2) {
+			cmd->response[1] = dw_rd(dev, MSHC_RESP1);
+			cmd->response[2] = dw_rd(dev, MSHC_RESP2);
+			cmd->response[3] = dw_rd(dev, MSHC_RESP3);
+		}
+	}
+
+	return 0;
+}
+
+static int dw_wait_auto_stop(const struct device *dev, int tmo_ms)
+{
+	uint32_t st;
+	int ret;
+
+	/*
+	 * The stop command needs a full second at least, whatever
+	 * timeout the SD stack gave for the first command.
+	 */
+	ret = dw_wait_any(dev, MSHC_RINTSTS, INT_ACD | INT_RTO | INT_RCRC | INT_RE,
+			  dw_tmo_at_least(tmo_ms, DW_DEFAULT_CMD_TMO_MS), &st);
+	if (ret != 0) {
+		LOG_ERR("auto stop did not complete");
+		return ret;
+	}
+	if ((st & (INT_RTO | INT_RCRC | INT_RE)) != 0U) {
+		LOG_ERR("auto stop error, RINTSTS 0x%08x", st);
+		return -EIO;
+	}
+	dw_clear_status(dev, INT_ACD);
+
+	return 0;
+}
+
+static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cmd,
+			       struct sdhc_data *data)
+{
+	struct dw_mmc_data *drv = dev->data;
+	uint32_t rsp_type = cmd->response_type & SDHC_NATIVE_RESPONSE_MASK;
+	uint32_t flags = (cmd->opcode & CMD_INDEX_MASK) | CMD_USE_HOLD_REG;
+	bool is_write = false;
+	bool auto_stop = false;
+	bool dma_active = false;
+	bool use_dma = false;
+	/* SDMMC_CMD was written, so the card may have seen the command. */
+	bool cmd_sent = false;
+	/* The card did not answer the command: it never started a data transfer. */
+	bool resp_timeout = false;
+	bool send_init = false;
+	bool is_stop = cmd->opcode == SD_STOP_TRANSMISSION;
+	int tmo_ms;
+	int ret;
+
+	if (data != NULL) {
+		ret = dw_validate_data(data);
+		if (ret != 0) {
+			return ret;
+		}
+		if (cmd->opcode == SDIO_RW_EXTENDED) {
+			/* SDIO CMD53 carries the direction in its argument. */
+			is_write = (cmd->arg & BIT(SDIO_CMD_ARG_RW_SHIFT)) != 0U;
+		} else {
+			is_write = cmd->opcode == SD_WRITE_SINGLE_BLOCK ||
+				   cmd->opcode == SD_WRITE_MULTIPLE_BLOCK;
+		}
+		/* The SD stack never sends CMD12; the host ends multiple block transfers. */
+		auto_stop = cmd->opcode == SD_READ_MULTIPLE_BLOCK ||
+			    cmd->opcode == SD_WRITE_MULTIPLE_BLOCK;
+		flags |= CMD_DATA_EXPECTED;
+		if (is_write) {
+			flags |= CMD_WRITE;
+		}
+		if (auto_stop) {
+			flags |= CMD_SEND_AUTO_STOP;
+		}
+		use_dma = dw_payload_command(cmd->opcode) && dw_idmac_eligible(dev->config, data);
+	}
+
+	flags |= dw_response_flags(cmd->response_type);
+	if (cmd->opcode == SD_VOL_SWITCH) {
+		if (!dw_uhs_modes(dev) || data != NULL) {
+			return -ENOTSUP;
+		}
+		flags |= CMD_VOLT_SWITCH;
+	} else if (cmd->opcode == SD_STOP_TRANSMISSION) {
+		flags |= CMD_STOP_ABORT;
+	} else {
+		flags |= CMD_WAIT_PRVDATA;
+	}
+
+	tmo_ms = dw_tmo_ms(cmd->timeout_ms, DW_DEFAULT_CMD_TMO_MS);
+
+	if (cmd->opcode == SD_VOL_SWITCH &&
+	    (drv->voltage != SD_VOL_3_3_V || drv->card_clock_req == 0U)) {
+		return -EINVAL;
+	}
+	if (drv->dma_fault || drv->clock_fault || drv->switch_clock != 0U ||
+	    (drv->needs_tuning && data != NULL && dw_payload_command(cmd->opcode))) {
+		return -EBUSY;
+	}
+	if (!drv->init_clocks_sent || cmd->opcode == SD_GO_IDLE_STATE) {
+		/* 80 clocks must precede the first command after power up. */
+		flags |= CMD_SEND_INIT;
+		send_init = true;
+	}
+
+	ret = dw_prepare_command(dev, cmd);
+	if (ret != 0) {
+		return ret;
+	}
 	dw_clear_status(dev, INT_ALL);
 
 	if (data != NULL) {
@@ -1532,53 +1688,9 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 		drv->init_clocks_sent = true;
 	}
 
-	/* A response timeout ends the command without a response. */
-	ret = dw_wait_any(dev, MSHC_RINTSTS,
-			  (cmd->opcode == SD_VOL_SWITCH ? INT_VOLT_SWITCH : INT_CD) | INT_RTO |
-				  INT_HLE,
-			  tmo_ms, &st);
+	ret = dw_wait_response(dev, cmd, flags, &resp_timeout);
 	if (ret != 0) {
-		LOG_ERR("CMD%u done timeout, RINTSTS 0x%08x STATUS 0x%08x", cmd->opcode,
-			dw_rd(dev, MSHC_RINTSTS), dw_rd(dev, MSHC_STATUS));
 		goto fail;
-	}
-
-	if ((st & INT_RTO) != 0U) {
-		if (dw_cmd_timeout_expected(cmd->opcode)) {
-			LOG_DBG("CMD%u response timeout", cmd->opcode);
-		} else {
-			LOG_ERR("CMD%u response timeout", cmd->opcode);
-		}
-		resp_timeout = true;
-		ret = -ETIMEDOUT;
-		goto fail;
-	}
-	if ((st & (INT_HLE | INT_RE)) != 0U ||
-	    ((flags & CMD_CHECK_RESP_CRC) != 0U && (st & INT_RCRC) != 0U)) {
-		if (cmd->opcode == SD_SEND_TUNING_BLOCK) {
-			LOG_DBG("CMD19 response error, RINTSTS 0x%08x", st);
-		} else {
-			LOG_ERR("CMD%u response error, RINTSTS 0x%08x", cmd->opcode, st);
-		}
-		ret = -EIO;
-		goto fail;
-	}
-
-	if (auto_stop) {
-		/*
-		 * Drop the status of this command, so that an error bit that is
-		 * set later belongs to the automatic stop command.
-		 */
-		dw_clear_status(dev, INT_RTO | INT_RCRC | INT_RE);
-	}
-
-	if (rsp_type != SD_RSP_TYPE_NONE) {
-		cmd->response[0] = dw_rd(dev, MSHC_RESP0);
-		if (rsp_type == SD_RSP_TYPE_R2) {
-			cmd->response[1] = dw_rd(dev, MSHC_RESP1);
-			cmd->response[2] = dw_rd(dev, MSHC_RESP2);
-			cmd->response[3] = dw_rd(dev, MSHC_RESP3);
-		}
 	}
 
 	if (data != NULL) {
@@ -1606,22 +1718,10 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 		 */
 		dw_clear_status(dev, INT_ALL & ~(INT_ACD | INT_RTO | INT_RCRC | INT_RE));
 		if (auto_stop) {
-			/*
-			 * The stop command needs a full second at least, whatever
-			 * timeout the SD stack gave for the first command.
-			 */
-			ret = dw_wait_any(dev, MSHC_RINTSTS, INT_ACD | INT_RTO | INT_RCRC | INT_RE,
-					  dw_tmo_at_least(tmo_ms, DW_DEFAULT_CMD_TMO_MS), &st);
+			ret = dw_wait_auto_stop(dev, tmo_ms);
 			if (ret != 0) {
-				LOG_ERR("auto stop did not complete");
 				goto fail;
 			}
-			if ((st & (INT_RTO | INT_RCRC | INT_RE)) != 0U) {
-				LOG_ERR("auto stop error, RINTSTS 0x%08x", st);
-				ret = -EIO;
-				goto fail;
-			}
-			dw_clear_status(dev, INT_ACD);
 		}
 		data->bytes_xfered = data->block_size * data->blocks;
 	}
@@ -1861,12 +1961,21 @@ int dw_mmc_init(const struct device *dev)
 	}
 
 	k_mutex_init(&data->lock);
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+	k_sem_init(&data->data_ready, 0, 1);
+#endif
 
 	ret = dw_controller_init(dev);
 	if (ret != 0) {
 		LOG_ERR("controller reset failed: %d", ret);
 		return ret;
 	}
+
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+	if (cfg->irq_config != NULL) {
+		cfg->irq_config();
+	}
+#endif
 
 	/* Identification clock; set_io() takes over when the SD stack starts. */
 	dw_wr(dev, MSHC_PWREN, 1);

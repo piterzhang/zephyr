@@ -91,8 +91,7 @@ static int dw_mmc_rockchip_init(const struct device *dev)
 	return 0;
 }
 
-static int dw_mmc_rockchip_set_clock(const struct device *dev, uint32_t freq,
-				     uint32_t *input_hz)
+static int dw_mmc_rockchip_set_clock(const struct device *dev, uint32_t freq, uint32_t *input_hz)
 {
 	const struct dw_mmc_rockchip_config *cfg = dev->config;
 	const struct dw_mmc_rockchip_clk_choice *pick = NULL;

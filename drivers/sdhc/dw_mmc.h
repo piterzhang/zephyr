@@ -127,12 +127,17 @@ struct dw_mmc_config {
 	uint8_t bus_width;
 	uint8_t sd_uhs_modes;
 	bool vmmc_always_on;
+	/** Connect the optional data interrupt after initializing the host. */
+	void (*irq_config)(void);
 };
 
 /** Run time data of a DesignWare MSHC instance. DEVICE_MMIO_RAM must stay the first member. */
 struct dw_mmc_data {
 	DEVICE_MMIO_RAM;
 	struct k_mutex lock;
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+	struct k_sem data_ready;
+#endif
 	/* Clock requested by the last set_io(), not the rate that was picked. */
 	uint32_t card_clock_req;
 	/* Programmed card rate after CLKDIV. */
@@ -156,6 +161,10 @@ struct dw_mmc_data {
 	/* Argument (RCA) of that CMD55. */
 	uint32_t app_cmd_arg;
 };
+
+#ifdef CONFIG_SDHC_DW_MMC_IDMAC_IRQ
+void dw_mmc_isr(const struct device *dev);
+#endif
 
 int dw_mmc_tuning_block(const struct device *dev);
 
