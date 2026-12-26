@@ -6,10 +6,12 @@
 #define DT_DRV_COMPAT rockchip_rk806
 
 #include <errno.h>
-#include <zephyr/drivers/mfd/rk806.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/spi.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+
+#include "mfd_rk806.h"
 
 LOG_MODULE_REGISTER(mfd_rk806, CONFIG_MFD_LOG_LEVEL);
 
@@ -19,16 +21,6 @@ LOG_MODULE_REGISTER(mfd_rk806, CONFIG_MFD_LOG_LEVEL);
 #define RK806_CHIP_VER  0x5bU
 #define RK806_CHIP_ID   0x806U
 
-struct rk806_config {
-	struct spi_dt_spec spi;
-	struct spi_config read_config;
-};
-
-struct rk806_data {
-	struct k_mutex lock;
-	bool release_pending;
-};
-
 /*
  * A failed release can leave the bus locked to read_config. Never start a
  * transfer with a different owner until the previous read has been released.
@@ -36,7 +28,7 @@ struct rk806_data {
 static int rk806_lock(const struct device *dev)
 {
 	const struct rk806_config *cfg = dev->config;
-	struct rk806_data *data = dev->data;
+	struct rk806_mfd_data *data = dev->data;
 	int ret;
 
 	if (k_is_in_isr()) {
@@ -63,7 +55,7 @@ static int rk806_lock(const struct device *dev)
 int mfd_rk806_read(const struct device *dev, uint8_t reg, uint8_t *value)
 {
 	const struct rk806_config *cfg = dev->config;
-	struct rk806_data *data = dev->data;
+	struct rk806_mfd_data *data = dev->data;
 	uint8_t cmd[] = {RK806_CMD_READ, reg, 0U};
 	uint8_t rx;
 	const struct spi_buf tx_buf = {.buf = cmd, .len = sizeof(cmd)};
@@ -115,7 +107,7 @@ int mfd_rk806_read(const struct device *dev, uint8_t reg, uint8_t *value)
 int mfd_rk806_write(const struct device *dev, uint8_t reg, uint8_t value)
 {
 	const struct rk806_config *cfg = dev->config;
-	struct rk806_data *data = dev->data;
+	struct rk806_mfd_data *data = dev->data;
 	uint8_t cmd[] = {RK806_CMD_WRITE, reg, 0U, value};
 	const struct spi_buf buf = {.buf = cmd, .len = sizeof(cmd)};
 	const struct spi_buf_set tx = {.buffers = &buf, .count = 1};
@@ -135,7 +127,7 @@ int mfd_rk806_write(const struct device *dev, uint8_t reg, uint8_t value)
 static int rk806_init(const struct device *dev)
 {
 	const struct rk806_config *cfg = dev->config;
-	struct rk806_data *data = dev->data;
+	struct rk806_mfd_data *data = dev->data;
 	uint8_t name;
 	uint8_t version;
 	int ret;
@@ -161,17 +153,63 @@ static int rk806_init(const struct device *dev)
 		return -ENODEV;
 	}
 
+#ifdef CONFIG_MFD_RK806_PINCTRL
+	for (uint8_t i = 0; i < cfg->count; i++) {
+		const struct rk806_pin_default *state = &cfg->defaults[i];
+		const struct rk806_pin_config pin = {
+			.function = state->function,
+			.active_high = state->active_high,
+		};
+
+		ret = mfd_rk806_pin_configure(dev, state->pin, &pin);
+		if (ret != 0) {
+			return ret;
+		}
+	}
+#endif
 	return 0;
 }
 
+#ifdef CONFIG_MFD_RK806_PINCTRL
+#define RK806_PIN_CHECK(node)                                                                      \
+	BUILD_ASSERT(DT_REG_ADDR(node) < RK806_PIN_COUNT, "Invalid RK806 PWRCTRL pin");
+#define RK806_PIN_INIT(node)                                                                       \
+	{.pin = DT_REG_ADDR(node),                                                                 \
+	 .function = UTIL_CAT(RK806_PIN_, DT_STRING_UPPER_TOKEN(node, function)),                  \
+	 .active_high = DT_ENUM_IDX(node, polarity)},
+#define RK806_PIN_CHILD(node, fn)                                                                  \
+	COND_CODE_1(DT_NODE_HAS_COMPAT(node, rockchip_rk806_pinctrl), \
+	(DT_FOREACH_CHILD_STATUS_OKAY(node, fn)), ())
+#define RK806_PINS(inst, fn) DT_INST_FOREACH_CHILD_STATUS_OKAY_VARGS(inst, RK806_PIN_CHILD, fn)
+#define RK806_RESERVED(node)                                                                       \
+	COND_CODE_1(DT_NODE_HAS_COMPAT(node, rockchip_rk806_gpio), \
+		    (GPIO_DT_RESERVED_RANGES(node) |), ())
+#define RK806_PIN_BIT(node) BIT(DT_REG_ADDR(node)) |
+#define RK806_DEFAULTS(inst)                                                                       \
+	RK806_PINS(inst, RK806_PIN_CHECK)                                                          \
+	static const struct rk806_pin_default defaults_##inst[] = {                                \
+		RK806_PINS(inst, RK806_PIN_INIT)};                                                 \
+	BUILD_ASSERT(__builtin_popcount(RK806_PINS(inst, RK806_PIN_BIT) 0U) ==                     \
+			     ARRAY_SIZE(defaults_##inst),                                          \
+		     "Duplicate RK806 PWRCTRL pin");
+#define RK806_PIN_CONFIG(inst)                                                                     \
+	.defaults = defaults_##inst, .count = ARRAY_SIZE(defaults_##inst),                         \
+	.gpio_mask = BIT_MASK(RK806_PIN_COUNT) &                                                   \
+		     ~(DT_INST_FOREACH_CHILD_STATUS_OKAY(inst, RK806_RESERVED) 0U),
+#else
+#define RK806_DEFAULTS(inst)
+#define RK806_PIN_CONFIG(inst)
+#endif
+
 #define RK806_DEFINE(inst)                                                                         \
+	RK806_DEFAULTS(inst)                                                                       \
 	BUILD_ASSERT(!DT_INST_PROP(inst, spi_hold_cs), "RK806 manages chip select internally");    \
 	static const struct rk806_config rk806_cfg_##inst = {                                      \
 		.spi = SPI_DT_SPEC_INST_GET(inst, SPI_WORD_SET(8)),                                \
 		.read_config =                                                                     \
 			SPI_CONFIG_DT_INST(inst, SPI_WORD_SET(8) | SPI_LOCK_ON | SPI_HOLD_ON_CS),  \
-	};                                                                                         \
-	static struct rk806_data rk806_data_##inst;                                                \
+		RK806_PIN_CONFIG(inst)};                                                           \
+	static struct rk806_mfd_data rk806_data_##inst;                                            \
 	DEVICE_DT_INST_DEFINE(inst, rk806_init, NULL, &rk806_data_##inst, &rk806_cfg_##inst,       \
 			      POST_KERNEL, CONFIG_MFD_INIT_PRIORITY, NULL);
 

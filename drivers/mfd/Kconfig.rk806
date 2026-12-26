@@ -8,3 +8,11 @@ config MFD_RK806
 	depends on SPI
 	help
 	  Register access core for an RK806 PMIC connected over SPI.
+
+config MFD_RK806_PINCTRL
+	bool
+	default y if DT_HAS_ROCKCHIP_RK806_PINCTRL_ENABLED
+	depends on MFD_RK806
+	help
+	  Configure the three RK806 PWRCTRL pins over the PMIC bus.
+	  This is independent of the host SoC pin controller.
