@@ -84,6 +84,8 @@ LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 
 /* SDMMC_IDSTS (write 1 to clear) */
 #define IDSTS_FBE BIT(2)
+#define IDSTS_DU  BIT(4)
+#define IDSTS_FSM GENMASK(16, 13)
 #define IDSTS_CES BIT(5)
 #define IDSTS_ALL 0x3ffU
 
@@ -138,6 +140,7 @@ LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 #define INT_DATA_TMO (INT_HTO | INT_DRTO)
 
 /* SDMMC_STATUS */
+#define STATUS_DMA_REQ        BIT(31)
 #define STATUS_DATA_BUSY      BIT(9)
 #define STATUS_FIFO_COUNT_POS 17
 #define STATUS_FIFO_COUNT_MSK GENMASK(29, 17)
@@ -428,11 +431,18 @@ static int dw_controller_init(const struct device *dev)
 	dw_wr(dev, MSHC_BMOD, 0);
 	dw_wr(dev, MSHC_IDSTS, IDSTS_ALL);
 
-	ret = dw_reset_bits(dev, CTRL_RESET_ALL);
+	ret = dw_reset_bits(dev, CTRL_CONTROLLER_RESET | CTRL_DMA_RESET);
 	if (ret != 0) {
 		return ret;
 	}
-
+	if (dw_wait(dev, MSHC_STATUS, STATUS_DMA_REQ, 0, DW_RESET_TIMEOUT_MS) != 0 ||
+	    dw_wait(dev, MSHC_IDSTS, IDSTS_FSM, 0, DW_RESET_TIMEOUT_MS) != 0) {
+		return -ETIMEDOUT;
+	}
+	ret = dw_reset_bits(dev, CTRL_FIFO_RESET);
+	if (ret != 0) {
+		return ret;
+	}
 	dw_clear_status(dev, INT_ALL);
 	/* Polled operation: no interrupt sources are enabled. */
 	dw_wr(dev, MSHC_INTMASK, 0);
@@ -732,15 +742,33 @@ static int dw_pio_xfer(const struct device *dev, struct sdhc_data *data, bool is
  * the last descriptor to see the OWN bit the controller cleared.
  */
 
-/*
- * The descriptors and the DMA engine use physical addresses, the CPU uses
- * the virtual ones. This is only valid for the permanent mapping of RAM,
- * which is what dw_idmac_eligible() checks. The descriptor fields are 32
- * bits wide, so a physical address of 4 GiB or more cannot be used.
- */
-static inline uint64_t dw_idmac_phys(const void *virt)
+/* The IDMAC walks physical memory without consulting the CPU page tables. */
+static bool dw_idmac_range(const void *buf, size_t len)
 {
-	return (uint64_t)K_MEM_PHYS_ADDR((uintptr_t)virt);
+	uintptr_t addr = (uintptr_t)buf;
+	uint64_t first = K_MEM_PHYS_ADDR(addr);
+
+	if (len == 0U || len > UINTPTR_MAX - addr || first > UINT32_MAX - (len - 1U) ||
+	    !IS_SRAM_ADDRESS(first) || !IS_SRAM_ADDRESS(first + len - 1U)) {
+		return false;
+	}
+#ifdef CONFIG_MMU
+	/* Verify the entire permanent mapping before using the linear translation. */
+	uintptr_t offset = addr % CONFIG_MMU_PAGE_SIZE;
+
+	if (IS_ENABLED(CONFIG_DEMAND_PAGING)) {
+		return false;
+	}
+	for (size_t i = 0; i < len + offset; i += CONFIG_MMU_PAGE_SIZE) {
+		uintptr_t phys;
+
+		if (arch_page_phys_get((void *)(addr - offset + i), &phys) != 0 ||
+		    phys != first - offset + i) {
+			return false;
+		}
+	}
+#endif
+	return true;
 }
 
 /* Unit of descriptor cache maintenance, also when the line size is not known. */
@@ -762,19 +790,8 @@ static bool dw_idmac_eligible(const struct dw_mmc_config *cfg, const struct sdhc
 	if ((addr % align) != 0U || (bytes % align) != 0U) {
 		return false;
 	}
-	/* Only RAM that is mapped by the kernel can be translated. */
-	if (!IS_SRAM_ADDRESS(dw_idmac_phys(data->data)) ||
-	    !IS_SRAM_ADDRESS(dw_idmac_phys(data->data) + bytes - 1U)) {
-		return false;
-	}
-	/* The descriptors hold 32-bit physical addresses. */
-	if ((dw_idmac_phys(data->data) + bytes) > UINT32_MAX ||
-	    (dw_idmac_phys(cfg->desc) +
-	     sizeof(struct dw_mmc_idmac_desc) * DW_MMC_IDMAC_DESC_COUNT) > UINT32_MAX) {
-		return false;
-	}
-
-	return true;
+	return dw_idmac_range(data->data, bytes) &&
+	       dw_idmac_range(cfg->desc, sizeof(*cfg->desc) * DW_MMC_IDMAC_DESC_COUNT);
 }
 
 static int dw_idmac_start(const struct device *dev, struct sdhc_data *data, bool is_write)
@@ -782,15 +799,18 @@ static int dw_idmac_start(const struct device *dev, struct sdhc_data *data, bool
 	const struct dw_mmc_config *cfg = dev->config;
 	size_t bytes = (size_t)data->block_size * data->blocks;
 	size_t chunks = DIV_ROUND_UP(bytes, DW_MMC_IDMAC_CHUNK_SIZE);
-	uint32_t buf = (uint32_t)dw_idmac_phys(data->data);
-	uint32_t desc_phys = (uint32_t)dw_idmac_phys(cfg->desc);
+	uint32_t buf = (uint32_t)K_MEM_PHYS_ADDR((uintptr_t)data->data);
+	uint32_t desc_phys = (uint32_t)K_MEM_PHYS_ADDR((uintptr_t)cfg->desc);
+	uint32_t ctrl;
 	int ret;
 
 	/* A read must not meet a dirty line that is evicted over the DMA data. */
-	if (is_write) {
-		(void)sys_cache_data_flush_range(data->data, bytes);
-	} else {
-		(void)sys_cache_data_flush_and_invd_range(data->data, bytes);
+	if (IS_ENABLED(CONFIG_DCACHE)) {
+		ret = is_write ? sys_cache_data_flush_range(data->data, bytes)
+			       : sys_cache_data_flush_and_invd_range(data->data, bytes);
+		if (ret != 0) {
+			return ret;
+		}
 	}
 
 	dw_wr(dev, MSHC_BMOD, BMOD_SOFT_RESET);
@@ -813,26 +833,39 @@ static int dw_idmac_start(const struct device *dev, struct sdhc_data *data, bool
 		d->des2 = buf + i * DW_MMC_IDMAC_CHUNK_SIZE;
 		d->des3 = desc_phys + ((i + 1U) % chunks) * sizeof(struct dw_mmc_idmac_desc);
 	}
-	(void)sys_cache_data_flush_range(
-		cfg->desc,
-		ROUND_UP(chunks * sizeof(struct dw_mmc_idmac_desc), dw_idmac_desc_line()));
+	if (IS_ENABLED(CONFIG_DCACHE) &&
+	    sys_cache_data_flush_range(
+		    cfg->desc, ROUND_UP(chunks * sizeof(*cfg->desc), dw_idmac_desc_line())) != 0) {
+		return -EIO;
+	}
 	barrier_dsync_fence_full();
 
 	dw_wr(dev, MSHC_DBADDR, desc_phys);
-	dw_wr(dev, MSHC_CTRL, dw_rd(dev, MSHC_CTRL) | CTRL_DMA_ENABLE | CTRL_USE_INTERNAL_DMA);
+	ctrl = dw_rd(dev, MSHC_CTRL) | CTRL_DMA_ENABLE | CTRL_USE_INTERNAL_DMA;
+	dw_wr(dev, MSHC_CTRL, ctrl);
 	dw_wr(dev, MSHC_BMOD, BMOD_DMA_ENABLE | BMOD_FIXED_BURST);
 
 	return 0;
 }
 
-static void dw_idmac_stop(const struct device *dev, bool failed)
+static int dw_idmac_stop(const struct device *dev, bool failed)
 {
 	dw_wr(dev, MSHC_CTRL, dw_rd(dev, MSHC_CTRL) & ~(CTRL_DMA_ENABLE | CTRL_USE_INTERNAL_DMA));
 	dw_wr(dev, MSHC_BMOD, 0);
 	dw_wr(dev, MSHC_IDSTS, IDSTS_ALL);
-	if (failed && dw_reset_bits(dev, CTRL_DMA_RESET | CTRL_FIFO_RESET) != 0) {
-		LOG_WRN("DMA and FIFO reset failed after a failed transfer");
+	if (failed) {
+		int ret = dw_reset_bits(dev, CTRL_DMA_RESET);
+
+		dw_wr(dev, MSHC_BMOD, BMOD_SOFT_RESET);
+		if (dw_wait(dev, MSHC_BMOD, BMOD_SOFT_RESET, 0, DW_RESET_TIMEOUT_MS) != 0 ||
+		    ret != 0 || dw_wait(dev, MSHC_IDSTS, IDSTS_FSM, 0, DW_RESET_TIMEOUT_MS) != 0 ||
+		    dw_wait(dev, MSHC_STATUS, STATUS_DMA_REQ, 0, DW_RESET_TIMEOUT_MS) != 0) {
+			return -EIO;
+		}
+		/* The FIFO must not be reset while the DMA request is asserted. */
+		return dw_reset_bits(dev, CTRL_FIFO_RESET);
 	}
+	return 0;
 }
 
 /*
@@ -856,7 +889,7 @@ static int dw_idmac_wait(const struct device *dev, struct sdhc_data *data, bool 
 		uint32_t st = dw_rd(dev, MSHC_RINTSTS);
 		uint32_t ids = dw_rd(dev, MSHC_IDSTS);
 
-		if ((st & INT_DATA_ERR) != 0U || (ids & (IDSTS_FBE | IDSTS_CES)) != 0U) {
+		if ((st & INT_DATA_ERR) != 0U || (ids & (IDSTS_FBE | IDSTS_CES | IDSTS_DU)) != 0U) {
 			LOG_ERR("data error, RINTSTS 0x%08x IDSTS 0x%08x", st, ids);
 			return -EIO;
 		}
@@ -869,7 +902,10 @@ static int dw_idmac_wait(const struct device *dev, struct sdhc_data *data, bool 
 		}
 
 		if (dto_seen) {
-			(void)sys_cache_data_invd_range((void *)last_start, last_len);
+			if (IS_ENABLED(CONFIG_DCACHE) &&
+			    sys_cache_data_invd_range((void *)last_start, last_len) != 0) {
+				return -EIO;
+			}
 			if ((last->des0 & DES0_OWN) == 0U) {
 				break;
 			}
@@ -881,8 +917,9 @@ static int dw_idmac_wait(const struct device *dev, struct sdhc_data *data, bool 
 		k_busy_wait(1);
 	}
 
-	if (!is_write) {
-		(void)sys_cache_data_invd_range(data->data, bytes);
+	if (IS_ENABLED(CONFIG_DCACHE) && !is_write &&
+	    sys_cache_data_invd_range(data->data, bytes) != 0) {
+		return -EIO;
 	}
 
 	return 0;
@@ -914,14 +951,31 @@ static inline int dw_idmac_wait(const struct device *dev, struct sdhc_data *data
 	return -ENOTSUP;
 }
 
-static inline void dw_idmac_stop(const struct device *dev, bool failed)
+static inline int dw_idmac_stop(const struct device *dev, bool failed)
 {
 	ARG_UNUSED(dev);
 	ARG_UNUSED(failed);
+	return 0;
 }
 #endif /* CONFIG_SDHC_DW_MMC_IDMAC */
 
-/* One attempt of a request, called with the lock held. */
+/* Keep tuning and card configuration data on the FIFO. SDIO byte-mode
+ * transfers are eligible for DMA regardless of the SD memory sector size.
+ */
+static bool dw_payload_command(uint32_t opcode)
+{
+	switch (opcode) {
+	case SD_READ_SINGLE_BLOCK:
+	case SD_READ_MULTIPLE_BLOCK:
+	case SD_WRITE_SINGLE_BLOCK:
+	case SD_WRITE_MULTIPLE_BLOCK:
+	case SDIO_RW_EXTENDED:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cmd,
 			       struct sdhc_data *data);
 
@@ -961,7 +1015,15 @@ static int dw_mmc_reset(const struct device *dev)
 	int ret;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	ret = dw_hard_reset(dev);
+	ret = data->dma_fault ? dw_controller_init(dev) : dw_hard_reset(dev);
+	if (ret == 0 && data->dma_fault) {
+		data->card_clock_req = 0U;
+	}
+	if (ret == 0) {
+		data->dma_fault = false;
+		data->needs_recovery = false;
+		data->recovery_reported = false;
+	}
 	k_mutex_unlock(&data->lock);
 
 	return ret;
@@ -1074,6 +1136,12 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 	int ret;
 
 	if (data != NULL) {
+		data->bytes_xfered = 0;
+#ifdef CONFIG_SDHC_SCATTER_GATHER_TRANSFER
+		if (data->is_sg_data) {
+			return -ENOTSUP;
+		}
+#endif
 		/* 64 bits: blocks * block_size must not wrap before it is checked. */
 		uint64_t bytes = (uint64_t)data->block_size * data->blocks;
 
@@ -1113,7 +1181,7 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 		if (auto_stop) {
 			flags |= CMD_SEND_AUTO_STOP;
 		}
-		use_dma = dw_idmac_eligible(dev->config, data);
+		use_dma = dw_payload_command(cmd->opcode) && dw_idmac_eligible(dev->config, data);
 	}
 
 	flags |= dw_response_flags(cmd->response_type);
@@ -1125,6 +1193,9 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 
 	tmo_ms = dw_tmo_ms(cmd->timeout_ms, DW_DEFAULT_CMD_TMO_MS);
 
+	if (drv->dma_fault) {
+		return -EBUSY;
+	}
 	if (!drv->init_clocks_sent || cmd->opcode == SD_GO_IDLE_STATE) {
 		/* 80 clocks must precede the first command after power up. */
 		flags |= CMD_SEND_INIT;
@@ -1256,6 +1327,10 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 	}
 
 	if (data != NULL) {
+		if (rsp_type == SD_RSP_TYPE_R1 && (cmd->response[0] & SD_R1_ERR_FLAGS)) {
+			ret = -EIO;
+			goto fail;
+		}
 		if (use_dma) {
 			ret = dw_idmac_wait(dev, data, is_write);
 			if (ret == 0) {
@@ -1315,7 +1390,16 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 
 fail:
 	if (dma_active) {
-		dw_idmac_stop(dev, true);
+		int stop = dw_idmac_stop(dev, true);
+
+		if (IS_ENABLED(CONFIG_DCACHE) && !is_write &&
+		    sys_cache_data_invd_range(data->data, data->blocks * data->block_size) != 0) {
+			ret = -EIO;
+		}
+		if (stop != 0) {
+			drv->dma_fault = true;
+			return -EIO;
+		}
 	}
 	dw_recover(dev, data != NULL);
 	/*

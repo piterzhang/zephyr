@@ -129,6 +129,7 @@ struct dw_mmc_data {
 	struct k_mutex lock;
 	/* Clock requested by the last set_io(), not the rate that was picked. */
 	uint32_t card_clock_req;
+	bool dma_fault;
 	bool init_clocks_sent;
 	/* A failed data command could not be recovered: reset before the next command. */
 	bool needs_recovery;
