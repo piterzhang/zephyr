@@ -88,7 +88,7 @@ struct dw_mmc_platform_ops {
 	 * core registers, such as the signal voltage switch or pad settings. Called from
 	 * the set_io() API with the instance locked, before the core changes the power,
 	 * bus width and card clock; an error is returned to the caller and the core
-	 * changes nothing. When NULL only 3.3 V signalling is accepted.
+	 * changes nothing. A dedicated set_voltage hook handles VQMMC if provided.
 	 */
 	int (*set_io)(const struct device *dev, struct sdhc_io *ios);
 
@@ -98,6 +98,11 @@ struct dw_mmc_platform_ops {
 	 * the card detect input of the controller (SDMMC_CDETECT) is read.
 	 */
 	int (*card_detect)(const struct device *dev);
+
+	/** Optional. Scan sampling phases using dw_mmc_tuning_block(). */
+	int (*tune)(const struct device *dev);
+	/** Optional. Switch the signaling supply with SDCLK stopped. */
+	int (*set_voltage)(const struct device *dev, enum sd_voltage voltage);
 };
 
 /**
@@ -120,6 +125,8 @@ struct dw_mmc_config {
 	/* Offset of the data FIFO register from the controller base. */
 	uint32_t fifo_offset;
 	uint8_t bus_width;
+	uint8_t sd_uhs_modes;
+	bool vmmc_always_on;
 };
 
 /** Run time data of a DesignWare MSHC instance. DEVICE_MMIO_RAM must stay the first member. */
@@ -130,6 +137,14 @@ struct dw_mmc_data {
 	uint32_t card_clock_req;
 	/* Programmed card rate after CLKDIV. */
 	uint32_t actual_clock;
+	/* Saved identification rate from CMD11 until the voltage switch completes. */
+	uint32_t switch_clock;
+	/* An update-clock timeout makes both CLKENA and the cached rate unreliable. */
+	bool clock_fault;
+	enum sd_voltage voltage;
+	enum sdhc_timing_mode timing;
+	bool can_1v8;
+	bool needs_tuning;
 	bool dma_fault;
 	bool init_clocks_sent;
 	/* A failed data command could not be recovered: reset before the next command. */

@@ -15,10 +15,8 @@
  * glue driver provides the device instance, the register layout values in
  * struct dw_mmc_config and the card clock source (struct dw_mmc_platform_ops).
  *
- * Scope: SD cards on a 1-bit or 4-bit bus at 3.3 V, default and high speed
- * (up to 50 MHz). There is no 1.8 V signalling, UHS mode, tuning or eMMC
- * support. The controller is polled. Data is moved by the CPU through the
- * FIFO, or by the internal DMA controller of the host controller when
+ * Platforms with a switchable supply and tuning support can use SDR50
+ * and SDR104. Data is moved by polling the FIFO or using internal DMA when
  * CONFIG_SDHC_DW_MMC_IDMAC is enabled and the buffer allows it.
  */
 
@@ -39,6 +37,10 @@
 #include <zephyr/sys/util.h>
 
 #include "dw_mmc.h"
+#include "sdhc_common.h"
+
+#define CMD_VOLT_SWITCH BIT(28)
+#define INT_VOLT_SWITCH BIT(10) /* Shares the host timeout bit during CMD11. */
 
 LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 
@@ -315,17 +317,27 @@ static int dw_issue_cmd(const struct device *dev, uint32_t cmd)
 /* Move SDMMC_CLKDIV, SDMMC_CLKSRC and SDMMC_CLKENA into the card clock domain. */
 static int dw_update_clock(const struct device *dev)
 {
-	return dw_issue_cmd(dev, CMD_UPDATE_CLOCK | CMD_WAIT_PRVDATA);
+	struct dw_mmc_data *data = dev->data;
+	uint32_t flags = data->switch_clock ? CMD_VOLT_SWITCH : CMD_WAIT_PRVDATA;
+	int ret;
+
+	ret = dw_issue_cmd(dev, CMD_UPDATE_CLOCK | flags);
+
+	data->clock_fault = ret != 0;
+	return ret;
 }
 
 static int dw_card_clock_off(const struct device *dev)
 {
 	struct dw_mmc_data *data = dev->data;
+	int ret;
 
 	dw_wr(dev, MSHC_CLKENA, 0);
-	data->card_clock_req = 0;
-
-	return dw_update_clock(dev);
+	ret = dw_update_clock(dev);
+	if (ret == 0) {
+		data->card_clock_req = 0U;
+	}
+	return ret;
 }
 
 /*
@@ -377,7 +389,7 @@ static int dw_card_clock_set(const struct device *dev, uint32_t freq)
 	if (ret != 0) {
 		return ret;
 	}
-	dw_wr(dev, MSHC_CLKENA, CLKENA_ENABLE | CLKENA_LOW_POWER);
+	dw_wr(dev, MSHC_CLKENA, CLKENA_ENABLE | (data->can_1v8 ? 0U : CLKENA_LOW_POWER));
 
 	ret = dw_update_clock(dev);
 	if (ret != 0) {
@@ -489,13 +501,68 @@ static int dw_mmc_card_busy(const struct device *dev)
 	return (dw_rd(dev, MSHC_STATUS) & STATUS_DATA_BUSY) != 0U;
 }
 
+static uint32_t dw_uhs_modes(const struct device *dev)
+{
+	const struct dw_mmc_config *cfg = dev->config;
+	const struct dw_mmc_data *host = dev->data;
+	uint32_t modes = cfg->sd_uhs_modes & (SDHC_COMMON_SD_UHS_SDR50 | SDHC_COMMON_SD_UHS_SDR104);
+
+	if (!host->can_1v8 || cfg->bus_width != 4U || cfg->ops->tune == NULL ||
+	    cfg->ops->set_voltage == NULL || cfg->max_freq <= SD_CLOCK_50MHZ) {
+		return 0;
+	}
+	if (cfg->max_freq <= SD_CLOCK_100MHZ) {
+		modes &= ~SDHC_COMMON_SD_UHS_SDR104;
+	}
+	return modes;
+}
+
+static uint32_t dw_max_clock(const struct device *dev, const struct sdhc_io *io)
+{
+	uint32_t modes = dw_uhs_modes(dev);
+
+	if (io->signal_voltage == SD_VOL_3_3_V) {
+		return io->timing == SDHC_TIMING_LEGACY || io->timing == SDHC_TIMING_HS
+			       ? SD_CLOCK_50MHZ
+			       : 0U;
+	}
+	if (io->signal_voltage != SD_VOL_1_8_V || modes == 0U ||
+	    ((io->timing == SDHC_TIMING_SDR50 || io->timing == SDHC_TIMING_SDR104) &&
+	     io->bus_width != SDHC_BUS_WIDTH4BIT)) {
+		return 0U;
+	}
+	switch (io->timing) {
+	case SDHC_TIMING_LEGACY:
+	case SDHC_TIMING_SDR12:
+		return SD_CLOCK_25MHZ;
+	case SDHC_TIMING_SDR25:
+		return SD_CLOCK_50MHZ;
+	case SDHC_TIMING_SDR50:
+		return (modes & SDHC_COMMON_SD_UHS_SDR50) != 0U ? SD_CLOCK_100MHZ : 0U;
+	case SDHC_TIMING_SDR104:
+		return (modes & SDHC_COMMON_SD_UHS_SDR104) != 0U ? SD_CLOCK_208MHZ : 0U;
+	default:
+		return 0U;
+	}
+}
+
 static int dw_mmc_get_host_props(const struct device *dev, struct sdhc_host_props *props)
 {
 	const struct dw_mmc_config *cfg = dev->config;
+	uint32_t modes = dw_uhs_modes(dev);
 
 	memset(props, 0, sizeof(*props));
+	props->host_caps.vol_180_support = modes != 0U;
+	props->host_caps.sdr50_support = (modes & SDHC_COMMON_SD_UHS_SDR50) != 0U;
+	props->host_caps.sdr50_needs_tuning = props->host_caps.sdr50_support;
+	props->host_caps.sdr104_support = (modes & SDHC_COMMON_SD_UHS_SDR104) != 0U;
 	props->f_min = cfg->min_freq;
-	props->f_max = cfg->max_freq;
+	props->f_max =
+		MIN(cfg->max_freq,
+		    props->host_caps.sdr104_support
+			    ? SD_CLOCK_208MHZ
+			    : (props->host_caps.sdr50_support ? SD_CLOCK_100MHZ : SD_CLOCK_50MHZ));
+	props->vmmc_always_on = cfg->vmmc_always_on;
 	props->power_delay = cfg->power_delay_ms;
 	props->max_current_330 = cfg->max_current_330;
 	props->host_caps.vol_330_support = 1;
@@ -505,20 +572,146 @@ static int dw_mmc_get_host_props(const struct device *dev, struct sdhc_host_prop
 	return 0;
 }
 
+static int dw_switch_finish(const struct device *dev)
+{
+	struct dw_mmc_data *data = dev->data;
+	uint32_t done = INT_VOLT_SWITCH | INT_CD;
+	uint32_t errors = INT_DATA_ERR | INT_DRTO | INT_RTO | INT_RCRC | INT_RE;
+	uint32_t st;
+	int ret;
+
+	dw_wr(dev, MSHC_CLKENA, CLKENA_ENABLE);
+	ret = dw_update_clock(dev);
+	if (ret != 0) {
+		(void)dw_card_clock_off(dev);
+		return ret;
+	}
+	WAIT_FOR((dw_rd(dev, MSHC_RINTSTS) & done) == done ||
+			 (dw_rd(dev, MSHC_RINTSTS) & errors) != 0U,
+		 1000U, k_busy_wait(1));
+	st = dw_rd(dev, MSHC_RINTSTS);
+	dw_clear_status(dev, st & (errors | done));
+	if ((st & errors) != 0U || (st & done) != done) {
+		(void)dw_card_clock_off(dev);
+		return (st & (errors & ~(INT_DRTO | INT_RTO))) ? -EIO : -ETIMEDOUT;
+	}
+	data->card_clock_req = data->switch_clock;
+	data->switch_clock = 0U;
+	return 0;
+}
+
+/* The request lock serializes recovery with requests and tuning. */
+static int dw_reset_locked(const struct device *dev)
+{
+	struct dw_mmc_data *data = dev->data;
+	int ret;
+
+	ret = (data->dma_fault || data->clock_fault) ? dw_controller_init(dev) : dw_hard_reset(dev);
+	if (ret == 0 && (data->can_1v8 || data->dma_fault || data->clock_fault)) {
+		const struct dw_mmc_config *cfg = dev->config;
+
+		data->switch_clock = 0U;
+		ret = dw_card_clock_off(dev);
+		if (ret == 0 && data->can_1v8) {
+			ret = cfg->ops->set_voltage(dev, SD_VOL_3_3_V);
+			data->voltage = ret == 0 ? SD_VOL_3_3_V : 0;
+			if (ret != 0) {
+				/* Keep the host blocked until the supply is known. */
+				data->clock_fault = true;
+			}
+		}
+	}
+	if (ret == 0) {
+		data->app_cmd = false;
+		data->dma_fault = false;
+		data->needs_recovery = false;
+		data->recovery_reported = false;
+	}
+
+	return ret;
+}
+
+static int dw_prepare_io(const struct device *dev, const struct sdhc_io *io)
+{
+	struct dw_mmc_data *data = dev->data;
+
+	if (!data->dma_fault && !data->clock_fault) {
+		return dw_release_start_cmd(dev);
+	}
+	/* Only the power-off step of sd_init() may recover a fault. */
+	if (io->power_mode != SDHC_POWER_OFF || io->clock != 0U ||
+	    (io->signal_voltage != 0 && io->signal_voltage != SD_VOL_3_3_V)) {
+		return -EBUSY;
+	}
+	return dw_reset_locked(dev);
+}
+
+/*
+ * CMD11 accepts only the sequence gate at 3.3 V, switch while gated,
+ * then restart at the saved clock. Power-off cancels the sequence.
+ */
+static int dw_switch_step(const struct device *dev, const struct sdhc_io *io)
+{
+	const struct dw_mmc_config *cfg = dev->config;
+	struct dw_mmc_data *data = dev->data;
+	int ret;
+
+	if (io->power_mode != SDHC_POWER_ON || io->bus_width != SDHC_BUS_WIDTH1BIT ||
+	    io->timing != SDHC_TIMING_LEGACY) {
+		return -EINVAL;
+	}
+	if (data->card_clock_req != 0U) {
+		if (io->clock != 0U || io->signal_voltage != SD_VOL_3_3_V) {
+			return -EINVAL;
+		}
+		return dw_card_clock_off(dev);
+	}
+	if (io->signal_voltage != SD_VOL_1_8_V) {
+		return -EINVAL;
+	}
+	if (io->clock == 0U && data->voltage == SD_VOL_3_3_V) {
+		ret = cfg->ops->set_voltage(dev, SD_VOL_1_8_V);
+		data->voltage = ret == 0 ? SD_VOL_1_8_V : 0;
+		return ret;
+	}
+	if (io->clock != data->switch_clock || data->voltage != SD_VOL_1_8_V) {
+		return -EINVAL;
+	}
+
+	return dw_switch_finish(dev);
+}
+
 static int dw_mmc_set_io(const struct device *dev, struct sdhc_io *ios)
 {
 	const struct dw_mmc_config *cfg = dev->config;
 	struct dw_mmc_data *data = dev->data;
 	uint32_t ctype;
+	bool changed;
 	int ret = 0;
 
-	if (cfg->ops->set_io == NULL && ios->signal_voltage != 0 &&
+	/* The voltage change itself takes place with SDCLK stopped. */
+	if (cfg->ops->set_voltage != NULL && ios->signal_voltage != 0 &&
+	    ios->signal_voltage != SD_VOL_3_3_V &&
+	    (ios->signal_voltage != SD_VOL_1_8_V || !data->can_1v8)) {
+		return -ENOTSUP;
+	}
+	if (cfg->ops->set_voltage != NULL && ios->power_mode == SDHC_POWER_ON && ios->clock != 0U &&
+	    ios->clock > dw_max_clock(dev, ios)) {
+		return -ENOTSUP;
+	}
+	if (cfg->ops->set_voltage == NULL && cfg->ops->set_io == NULL && ios->signal_voltage != 0 &&
 	    ios->signal_voltage != SD_VOL_3_3_V) {
 		LOG_ERR("only 3.3 V signalling is supported");
 		return -ENOTSUP;
 	}
 
 	switch ((int)ios->timing) {
+	case SDHC_TIMING_SDR50:
+	case SDHC_TIMING_SDR104:
+		if (dw_max_clock(dev, ios) == 0U) {
+			return -ENOTSUP;
+		}
+		break;
 	case 0:
 	case SDHC_TIMING_LEGACY:
 	case SDHC_TIMING_HS:
@@ -554,12 +747,32 @@ static int dw_mmc_set_io(const struct device *dev, struct sdhc_io *ios)
 
 	k_mutex_lock(&data->lock, K_FOREVER);
 
-	if (dw_release_start_cmd(dev) != 0) {
-		LOG_ERR("controller stuck, set_io refused");
-		ret = -EIO;
+	ret = dw_prepare_io(dev, ios);
+	if (ret != 0) {
 		goto out;
 	}
-
+	if (data->switch_clock != 0U && ios->power_mode != SDHC_POWER_OFF) {
+		ret = dw_switch_step(dev, ios);
+		goto out;
+	}
+	if (ios->power_mode == SDHC_POWER_OFF) {
+		data->switch_clock = 0U;
+	}
+	if (cfg->ops->set_voltage != NULL && ios->signal_voltage != 0 &&
+	    ios->signal_voltage != data->voltage) {
+		if (data->card_clock_req != 0U) {
+			ret = dw_card_clock_off(dev);
+			if (ret != 0) {
+				goto out;
+			}
+		}
+		ret = cfg->ops->set_voltage(dev, ios->signal_voltage);
+		if (ret != 0) {
+			data->voltage = 0;
+			goto out;
+		}
+		data->voltage = ios->signal_voltage;
+	}
 	if (cfg->ops->set_io != NULL) {
 		ret = cfg->ops->set_io(dev, ios);
 		if (ret != 0) {
@@ -569,8 +782,13 @@ static int dw_mmc_set_io(const struct device *dev, struct sdhc_io *ios)
 
 	if (ios->power_mode == SDHC_POWER_OFF) {
 		ret = dw_card_clock_off(dev);
+		if (ret != 0) {
+			goto out;
+		}
 		dw_wr(dev, MSHC_PWREN, 0);
 		data->init_clocks_sent = false;
+		data->app_cmd = false;
+		data->needs_tuning = false;
 		goto out;
 	}
 
@@ -582,10 +800,17 @@ static int dw_mmc_set_io(const struct device *dev, struct sdhc_io *ios)
 		dw_wr(dev, MSHC_CTYPE, ctype);
 	}
 
+	changed = data->timing != ios->timing || ios->clock != data->card_clock_req;
+
 	if (ios->clock != 0 && ios->clock != data->card_clock_req) {
 		ret = dw_card_clock_set(dev, ios->clock);
 	} else if (ios->clock == 0 && data->card_clock_req != 0) {
 		ret = dw_card_clock_off(dev);
+	}
+	if (changed && ret == 0) {
+		data->timing = ios->timing;
+		data->needs_tuning =
+			ios->timing == SDHC_TIMING_SDR50 || ios->timing == SDHC_TIMING_SDR104;
 	}
 
 out:
@@ -1031,15 +1256,7 @@ static int dw_mmc_reset(const struct device *dev)
 	int ret;
 
 	k_mutex_lock(&data->lock, K_FOREVER);
-	ret = data->dma_fault ? dw_controller_init(dev) : dw_hard_reset(dev);
-	if (ret == 0 && data->dma_fault) {
-		data->card_clock_req = 0U;
-	}
-	if (ret == 0) {
-		data->dma_fault = false;
-		data->needs_recovery = false;
-		data->recovery_reported = false;
-	}
+	ret = dw_reset_locked(dev);
 	k_mutex_unlock(&data->lock);
 
 	return ret;
@@ -1201,7 +1418,12 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 	}
 
 	flags |= dw_response_flags(cmd->response_type);
-	if (cmd->opcode == SD_STOP_TRANSMISSION) {
+	if (cmd->opcode == SD_VOL_SWITCH) {
+		if (!dw_uhs_modes(dev) || data != NULL) {
+			return -ENOTSUP;
+		}
+		flags |= CMD_VOLT_SWITCH;
+	} else if (cmd->opcode == SD_STOP_TRANSMISSION) {
 		flags |= CMD_STOP_ABORT;
 	} else {
 		flags |= CMD_WAIT_PRVDATA;
@@ -1209,7 +1431,12 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 
 	tmo_ms = dw_tmo_ms(cmd->timeout_ms, DW_DEFAULT_CMD_TMO_MS);
 
-	if (drv->dma_fault) {
+	if (cmd->opcode == SD_VOL_SWITCH &&
+	    (drv->voltage != SD_VOL_3_3_V || drv->card_clock_req == 0U)) {
+		return -EINVAL;
+	}
+	if (drv->dma_fault || drv->clock_fault || drv->switch_clock != 0U ||
+	    (drv->needs_tuning && data != NULL && dw_payload_command(cmd->opcode))) {
 		return -EBUSY;
 	}
 	if (!drv->init_clocks_sent || cmd->opcode == SD_GO_IDLE_STATE) {
@@ -1301,7 +1528,10 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 	}
 
 	/* A response timeout ends the command without a response. */
-	ret = dw_wait_any(dev, MSHC_RINTSTS, INT_CD | INT_RTO | INT_HLE, tmo_ms, &st);
+	ret = dw_wait_any(dev, MSHC_RINTSTS,
+			  (cmd->opcode == SD_VOL_SWITCH ? INT_VOLT_SWITCH : INT_CD) | INT_RTO |
+				  INT_HLE,
+			  tmo_ms, &st);
 	if (ret != 0) {
 		LOG_ERR("CMD%u done timeout, RINTSTS 0x%08x STATUS 0x%08x", cmd->opcode,
 			dw_rd(dev, MSHC_RINTSTS), dw_rd(dev, MSHC_STATUS));
@@ -1400,6 +1630,9 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 		}
 	}
 
+	if (cmd->opcode == SD_VOL_SWITCH && (cmd->response[0] & SD_R1_ERR_FLAGS) == 0U) {
+		drv->switch_clock = drv->card_clock_req;
+	}
 	dw_clear_status(dev, INT_ALL);
 
 	return 0;
@@ -1408,12 +1641,19 @@ fail:
 	if (dma_active) {
 		int stop = dw_idmac_stop(dev, true);
 
+		if (stop != 0) {
+			/* Do not invalidate a buffer while the DMA engine may still own it. */
+			drv->dma_fault = true;
+			if (dw_controller_init(dev) != 0) {
+				LOG_ERR("IDMAC did not quiesce after controller reset");
+				return -EIO;
+			}
+		}
 		if (IS_ENABLED(CONFIG_DCACHE) && !is_write &&
 		    sys_cache_data_invd_range(data->data, data->blocks * data->block_size) != 0) {
 			ret = -EIO;
 		}
 		if (stop != 0) {
-			drv->dma_fault = true;
 			return -EIO;
 		}
 	}
