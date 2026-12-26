@@ -144,6 +144,7 @@ LOG_MODULE_REGISTER(sdhc_dw_mmc, CONFIG_SDHC_LOG_LEVEL);
 /* SDMMC_STATUS */
 #define STATUS_DMA_REQ        BIT(31)
 #define STATUS_DATA_BUSY      BIT(9)
+#define STATUS_DATA_SM_BUSY   BIT(10)
 #define STATUS_FIFO_COUNT_POS 17
 #define STATUS_FIFO_COUNT_MSK GENMASK(29, 17)
 
@@ -869,7 +870,7 @@ static int dw_fifo_count(const struct device *dev)
  * and only clear RXDR/TXDR on their own, so DTO is never lost and a transfer
  * is complete only when DTO was seen and all words were moved.
  */
-static int dw_pio_xfer(const struct device *dev, struct sdhc_data *data, bool is_write)
+static int dw_pio_xfer(const struct device *dev, struct sdhc_data *data, bool is_write, bool tuning)
 {
 	const struct dw_mmc_config *cfg = dev->config;
 	const uint32_t fifo_offset = cfg->fifo_offset;
@@ -884,7 +885,11 @@ static int dw_pio_xfer(const struct device *dev, struct sdhc_data *data, bool is
 		size_t full;
 
 		if ((st & INT_DATA_ERR) != 0U) {
-			LOG_ERR("data error, RINTSTS 0x%08x", st);
+			if (tuning) {
+				LOG_DBG("tuning block error, RINTSTS 0x%08x", st);
+			} else {
+				LOG_ERR("data error, RINTSTS 0x%08x", st);
+			}
 			return -EIO;
 		}
 		if ((st & INT_DATA_TMO) != 0U) {
@@ -1550,7 +1555,11 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 	}
 	if ((st & (INT_HLE | INT_RE)) != 0U ||
 	    ((flags & CMD_CHECK_RESP_CRC) != 0U && (st & INT_RCRC) != 0U)) {
-		LOG_ERR("CMD%u response error, RINTSTS 0x%08x", cmd->opcode, st);
+		if (cmd->opcode == SD_SEND_TUNING_BLOCK) {
+			LOG_DBG("CMD19 response error, RINTSTS 0x%08x", st);
+		} else {
+			LOG_ERR("CMD%u response error, RINTSTS 0x%08x", cmd->opcode, st);
+		}
 		ret = -EIO;
 		goto fail;
 	}
@@ -1584,7 +1593,7 @@ static int dw_mmc_request_once(const struct device *dev, struct sdhc_command *cm
 				dma_active = false;
 			}
 		} else {
-			ret = dw_pio_xfer(dev, data, is_write);
+			ret = dw_pio_xfer(dev, data, is_write, cmd->opcode == SD_SEND_TUNING_BLOCK);
 		}
 		if (ret != 0) {
 			goto fail;
@@ -1656,6 +1665,21 @@ fail:
 		if (stop != 0) {
 			return -EIO;
 		}
+	}
+	if (cmd_sent && data != NULL && cmd->opcode == SD_SEND_TUNING_BLOCK) {
+		/* A bad response can precede the tuning block on DAT. */
+		uint32_t status = dw_rd(dev, MSHC_RINTSTS);
+
+		(void)dw_wait(dev, MSHC_STATUS, STATUS_DATA_BUSY | STATUS_DATA_SM_BUSY, 0, 10);
+		if (dw_hard_reset(dev) != 0) {
+			drv->needs_recovery = true;
+			ret = -EIO;
+		} else if ((status & (INT_HLE | INT_FRUN | INT_HTO)) == 0U &&
+			   (status & (INT_RCRC | INT_DCRC | INT_DRTO | INT_RTO | INT_SBE | INT_EBE |
+				      INT_RE)) != 0U) {
+			ret = -EILSEQ;
+		}
+		return ret;
 	}
 	dw_recover(dev, data != NULL);
 	/*
@@ -1757,6 +1781,54 @@ static int dw_mmc_request(const struct device *dev, struct sdhc_command *cmd,
 	return ret;
 }
 
+int dw_mmc_tuning_block(const struct device *dev)
+{
+	/* SD physical layer, CMD19 tuning pattern for the four-bit bus. */
+	static const uint8_t pattern[] = {
+		0xff, 0x0f, 0xff, 0x00, 0xff, 0xcc, 0xc3, 0xcc, 0xc3, 0x3c, 0xcc, 0xff, 0xfe,
+		0xff, 0xfe, 0xef, 0xff, 0xdf, 0xff, 0xdd, 0xff, 0xfb, 0xff, 0xfb, 0xbf, 0xff,
+		0x7f, 0xff, 0x77, 0xf7, 0xbd, 0xef, 0xff, 0xf0, 0xff, 0xf0, 0x0f, 0xfc, 0xcc,
+		0x3c, 0xcc, 0x33, 0xcc, 0xcf, 0xff, 0xef, 0xff, 0xee, 0xff, 0xfd, 0xff, 0xfd,
+		0xdf, 0xff, 0xbf, 0xff, 0xbb, 0xff, 0xf7, 0xff, 0xf7, 0x7f, 0x7b, 0xde,
+	};
+	uint8_t buf[sizeof(pattern)];
+	struct sdhc_command cmd = {
+		.opcode = SD_SEND_TUNING_BLOCK,
+		.response_type = SD_RSP_TYPE_R1,
+		.timeout_ms = 20,
+	};
+	struct sdhc_data data = {
+		.data = buf,
+		.blocks = 1,
+		.block_size = sizeof(buf),
+		.timeout_ms = 20,
+	};
+	int ret = dw_mmc_request_once(dev, &cmd, &data);
+
+	if (ret != 0) {
+		return ret;
+	}
+	return memcmp(pattern, buf, sizeof(pattern)) == 0 ? 0 : -EILSEQ;
+}
+
+static int dw_mmc_execute_tuning(const struct device *dev)
+{
+	const struct dw_mmc_config *cfg = dev->config;
+	struct dw_mmc_data *data = dev->data;
+	int ret = -ENOTSUP;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	if (data->dma_fault || data->clock_fault || data->switch_clock != 0U) {
+		ret = -EBUSY;
+	} else if (dw_uhs_modes(dev) && data->voltage == SD_VOL_1_8_V && data->card_clock_req &&
+		   (data->timing == SDHC_TIMING_SDR50 || data->timing == SDHC_TIMING_SDR104)) {
+		ret = cfg->ops->tune(dev);
+		data->needs_tuning = ret != 0;
+	}
+	k_mutex_unlock(&data->lock);
+	return ret;
+}
+
 int dw_mmc_init(const struct device *dev)
 {
 	const struct dw_mmc_config *cfg = dev->config;
@@ -1806,6 +1878,7 @@ int dw_mmc_init(const struct device *dev)
 DEVICE_API(sdhc, dw_mmc_api) = {
 	.reset = dw_mmc_reset,
 	.request = dw_mmc_request,
+	.execute_tuning = dw_mmc_execute_tuning,
 	.set_io = dw_mmc_set_io,
 	.get_card_present = dw_mmc_get_card_present,
 	.card_busy = dw_mmc_card_busy,

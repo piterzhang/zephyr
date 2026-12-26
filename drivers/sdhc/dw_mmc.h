@@ -157,6 +157,8 @@ struct dw_mmc_data {
 	uint32_t app_cmd_arg;
 };
 
+int dw_mmc_tuning_block(const struct device *dev);
+
 extern const struct sdhc_driver_api dw_mmc_api;
 
 /** Init function of the device, to be used by the glue driver. */
