@@ -8,8 +8,8 @@ config SDHC_DW_MMC
 	select SDHC_SUPPORTS_NATIVE_MODE
 	help
 	  Synopsys DesignWare Mobile Storage Host Controller driver core.
-	  SD cards at 3.3 V (default and high speed) on a 1-bit or 4-bit bus
-	  are supported. The controller is polled. Data is moved with the CPU
+	  Support 3.3 V SD cards and optional SDR50 and SDR104 signaling on
+	  capable platforms. Poll the controller and move data with the CPU
 	  through the controller FIFO, or with the internal DMA controller if
 	  SDHC_DW_MMC_IDMAC is enabled.
 
@@ -22,6 +22,23 @@ config SDHC_DW_MMC_ROCKCHIP
 	help
 	  Enable the driver for the DesignWare Mobile Storage Host Controller
 	  found on the Rockchip RK3568 and RK3566 SoCs.
+
+config SDHC_DW_MMC_HAS_IRQ
+	bool
+
+config SDHC_DW_MMC_RK3588
+	bool "Rockchip RK3588 SD memory host controller"
+	default y
+	depends on DT_HAS_ROCKCHIP_RK3588_DW_MSHC_ENABLED
+	depends on CLOCK_CONTROL_ARM_SCMI && CLOCK_CONTROL_ROCKCHIP_RK3588
+	select SDHC_DW_MMC
+	select SDHC_DW_MMC_HAS_IRQ
+	select SDHC_COMMON
+	select SDHC_SUPPORTS_UHS
+	select PINCTRL
+	help
+	  Use SCMI clocks and Rockchip sample and drive phases. A switchable
+	  signaling supply allows UHS-I modes with CMD19 tuning.
 
 config SDHC_DW_MMC_IDMAC
 	bool "Use the internal DMA controller for data transfers"
@@ -39,6 +56,15 @@ config SDHC_DW_MMC_IDMAC
 	  This option sets the SD buffer alignment to the data cache line
 	  size, so that buffers from the SD stack are eligible. Without it
 	  most transfers fall back to the CPU.
+
+config SDHC_DW_MMC_IDMAC_IRQ
+	bool "Wait for DW MMC DMA transfers using interrupts"
+	depends on SDHC_DW_MMC_IDMAC && SDHC_DW_MMC_HAS_IRQ
+	default y
+	help
+	  Sleep until a data completion or error interrupt instead of polling
+	  during DMA transfers. Platforms without an interrupt hook and PIO
+	  transfers continue to use polling.
 
 # With D-cache enabled, align the buffers of the SD stack to a full cache line:
 # the internal DMA is only used for such buffers, and invalidating a buffer
