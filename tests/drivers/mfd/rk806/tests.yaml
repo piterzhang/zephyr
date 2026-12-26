@@ -7,6 +7,7 @@ tests:
       - native_sim
     tags:
       - drivers
+      - gpio
       - mfd
       - regulator
       - spi

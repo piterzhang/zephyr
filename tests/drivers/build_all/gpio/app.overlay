@@ -560,6 +560,9 @@
 				    &test_gpio 0 0
 				    &test_gpio 0 0
 				    &test_gpio 0 0
+				    &test_gpio 0 0
+				    &test_gpio 0 0
+				    &test_gpio 0 0
 				    &test_gpio 0 0>;
 			status = "okay";
 
@@ -778,6 +781,19 @@
 				sync-gpios = <&test_gpio 0 0>;
 				crcen-gpios = <&test_gpio 0 0>;
 				status = "okay";
+			};
+
+			pmic@e {
+				compatible = "rockchip,rk806";
+				reg = <0xe>;
+				spi-max-frequency = <1000000>;
+
+				gpio {
+					compatible = "rockchip,rk806-gpio";
+					gpio-controller;
+					#gpio-cells = <2>;
+					ngpios = <3>;
+				};
 			};
 		};
 
