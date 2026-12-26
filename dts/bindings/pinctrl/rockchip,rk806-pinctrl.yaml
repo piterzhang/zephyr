@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  RK806 PWRCTRL multiplexer. Place one pinctrl node under the PMIC.
+  Each enabled child configures one physical pin during PMIC initialization.
+  Omitted pins retain their firmware settings. Pin numbers 0, 1 and 2 map
+  to PWRCTRL1, PWRCTRL2 and PWRCTRL3. A GPIO selection starts as an input
+  unless the pin is already muxed to GPIO. Use the GPIO controller to set
+  its direction and value.
+
+  The external signal can take effect immediately. Check its inactive
+  level before selecting sleep, shutdown or restart. Voltage selection
+  requires separate regulator configuration. PWRCTRL3 shares the SO pad.
+
+  Example:
+
+    &pmic {
+        pinctrl {
+            compatible = "rockchip,rk806-pinctrl";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            pin@0 {
+                reg = <0>;
+                function = "sleep";
+                polarity = "active-high";
+            };
+        };
+    };
+
+compatible: "rockchip,rk806-pinctrl"
+
+on-bus: rk806
+
+properties:
+  "#address-cells":
+    type: int
+    const: 1
+
+  "#size-cells":
+    type: int
+    const: 0
+
+child-binding:
+  description: Configuration of one PWRCTRL pin.
+  properties:
+    reg:
+      type: array
+      required: true
+      description: Zero-based PWRCTRL pin number.
+
+    function:
+      type: string
+      required: true
+      enum: ["none", "sleep", "shutdown", "restart", "dvs", "gpio"]
+      description: Function selected by the PWRCTRLn_FUN field.
+
+    polarity:
+      type: string
+      required: true
+      enum: ["active-low", "active-high"]
+      description: Active level of the hardware control input.

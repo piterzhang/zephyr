@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Rockchip RK806 GPIO controller for PWRCTRL1 through PWRCTRL3.
+  Pins 0, 1 and 2 correspond to PWRCTRL1, PWRCTRL2 and PWRCTRL3.
+  Reserve pins wired for power control with gpio-reserved-ranges.
+  The driver will not replace an active power management function.
+  Only push-pull outputs and inputs without bias are supported.
+  Interrupts are not supported.
+
+  Example reserving PWRCTRL1:
+
+    &pmic {
+        gpio {
+            compatible = "rockchip,rk806-gpio";
+            gpio-controller;
+            #gpio-cells = <2>;
+            ngpios = <3>;
+            gpio-reserved-ranges = <0 1>;
+        };
+    };
+
+compatible: "rockchip,rk806-gpio"
+
+on-bus: rk806
+
+include: gpio-controller.yaml
+
+properties:
+  "#gpio-cells":
+    const: 2
+  ngpios:
+    required: true
+    const: 3
+
+gpio-cells:
+  - pin
+  - flags
