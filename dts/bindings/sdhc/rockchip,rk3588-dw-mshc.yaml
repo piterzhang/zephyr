@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+description: Rockchip RK3588 DesignWare mobile storage host controller for SD memory cards
+
+compatible: "rockchip,rk3588-dw-mshc"
+
+include: ["snps,dw-mshc-common.yaml", pinctrl-device.yaml]
+
+properties:
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+    description: SCMI bus and card clocks, and CRU drive and sample phase clocks.
+
+  clock-names:
+    required: true
+    description: Must include "biu", "ciu", "ciu-drive" and "ciu-sample".
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  vmmc-always-on:
+    type: boolean
+    description: |
+      Card power remains on when the host powers down the slot. The card
+      may retain 1.8 V signaling across a warm reset. This concerns VMMC,
+      independently of the switchable VQMMC I/O supply.
+
+  vqmmc-supply:
+    type: phandle
+    description: |
+      Regulator supplying the SD signaling pins. Omit only for a slot
+      with fixed 3.3 V signaling.

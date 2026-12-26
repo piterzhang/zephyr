@@ -6,8 +6,7 @@ description: |
   Controller (DW_apb_mshc). This file is meant to be included by the
   bindings of the SoC specific controllers.
 
-  Only SD cards at 3.3 V (default and high speed, up to 50 MHz) on a 1-bit
-  or 4-bit bus are supported.
+  Supported signaling voltages and timing modes depend on the platform.
 
 include: [sdhc.yaml]
 
@@ -17,7 +16,7 @@ properties:
 
   interrupts:
     description: |
-      Controller interrupt. The driver currently polls and does not use it.
+      Controller interrupt for optional DMA completion notification.
 
   fifo-depth:
     type: int
